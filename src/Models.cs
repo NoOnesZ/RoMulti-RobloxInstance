@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 
 namespace RoMulti
 {
@@ -14,6 +15,53 @@ namespace RoMulti
     {
         Main,
         AfkSaver
+    }
+
+    internal sealed class AfkWindowSize
+    {
+        public static readonly AfkWindowSize[] Options =
+        {
+            new AfkWindowSize("Standard", 520, 320),
+            new AfkWindowSize("Small", 400, 250),
+            new AfkWindowSize("Mini", 320, 200)
+        };
+
+        public string Name { get; private set; }
+        public int Width { get; private set; }
+        public int Height { get; private set; }
+
+        private AfkWindowSize(string name, int width, int height)
+        {
+            Name = name;
+            Width = width;
+            Height = height;
+        }
+
+        public override string ToString()
+        {
+            return string.Format("{0} ({1} × {2})", Name, Width, Height);
+        }
+    }
+
+    public sealed class RobloxWindowInfo
+    {
+        public IntPtr Handle { get; set; }
+        public string Title { get; set; }
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public bool IsMinimized { get; set; }
+        public bool IsMaximized { get; set; }
+        public bool IsCloaked { get; set; }
+
+        public string DisplaySize
+        {
+            get
+            {
+                if (IsMinimized) return "Minimized";
+                if (Width <= 0 || Height <= 0) return "Size unavailable";
+                return string.Format("{0} × {1}", Width, Height);
+            }
+        }
     }
 
     public enum TileLayout
@@ -38,7 +86,6 @@ namespace RoMulti
         public double BeforeWorkingSetMB { get; set; }
         public double AfterWorkingSetMB { get; set; }
         public bool EcoQoSApplied { get; set; }
-        public bool WindowResized { get; set; }
         public bool AudioMuteUpdated { get; set; }
         public List<string> Warnings { get; set; }
 
@@ -70,10 +117,19 @@ namespace RoMulti
                 return "INFO";
             }
         }
+
+        internal bool Matches(RobloxHandleInfo other)
+        {
+            return ProcessId == other.ProcessId && HandleValue == other.HandleValue &&
+                GrantedAccess == other.GrantedAccess && TypeName == other.TypeName &&
+                FullObjectName == other.FullObjectName && RoleTag == other.RoleTag;
+        }
     }
 
-    public sealed class RobloxInstanceInfo
+    public sealed class RobloxInstanceInfo : INotifyPropertyChanged
     {
+        private string _lastUptime;
+        public event PropertyChangedEventHandler PropertyChanged;
         public int ProcessId { get; set; }
         public string ProcessName { get; set; }
         public string Label { get; set; }
@@ -82,6 +138,7 @@ namespace RoMulti
         public bool IsEcoMode { get; set; }
         public string WindowTitle { get; set; }
         public IntPtr WindowHandle { get; set; }
+        public List<RobloxWindowInfo> Windows { get; private set; }
         public double MemoryMB { get; set; }
         public DateTime StartTime { get; set; }
         public string ExePath { get; set; }
@@ -92,7 +149,68 @@ namespace RoMulti
         public RobloxInstanceInfo()
         {
             Handles = new List<RobloxHandleInfo>();
+            Windows = new List<RobloxWindowInfo>();
             Role = InstanceRole.Main;
+        }
+
+        internal void UpdateDisplay(RobloxInstanceInfo next)
+        {
+            if (Label != next.Label)
+            {
+                Label = next.Label;
+                Notify("Label");
+            }
+
+            if (Role != next.Role)
+            {
+                Role = next.Role;
+                Notify("Role");
+                Notify("RoleDisplay");
+            }
+
+            if (State != next.State)
+            {
+                State = next.State;
+                Notify("State");
+                Notify("StateDisplay");
+            }
+
+            if (IsAudioMuted != next.IsAudioMuted)
+            {
+                IsAudioMuted = next.IsAudioMuted;
+                Notify("IsAudioMuted");
+                Notify("AudioDisplay");
+            }
+
+            string memoryText = MemoryDisplay;
+            MemoryMB = next.MemoryMB;
+            if (memoryText != MemoryDisplay) Notify("MemoryDisplay");
+
+            if (WindowHandle != next.WindowHandle || WindowTitle != next.WindowTitle)
+            {
+                WindowHandle = next.WindowHandle;
+                WindowTitle = next.WindowTitle;
+                Notify("WindowDisplay");
+            }
+
+            Windows = next.Windows;
+            Handles = next.Handles;
+            IsEcoMode = next.IsEcoMode;
+            ExePath = next.ExePath;
+            VersionTag = next.VersionTag;
+            StartTime = next.StartTime;
+            string uptime = UptimeDisplay;
+            if (_lastUptime != uptime)
+            {
+                _lastUptime = uptime;
+                Notify("UptimeDisplay");
+            }
+        }
+
+        private void Notify(string property)
+        {
+            var handler = PropertyChanged;
+            if (handler != null) handler(this, new PropertyChangedEventArgs(property));
         }
 
         public string RoleDisplay

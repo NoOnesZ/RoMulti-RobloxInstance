@@ -19,8 +19,14 @@ namespace RoMulti
             "RobloxPlayerBeta"
         };
 
-        // Reusable unmanaged handle snapshot buffer (avoids repeated 4-16 MB allocations every 1.5s)
+        // Reuse the handle snapshot buffer during active scans.
+        private static readonly int UniquePidFieldOffset =
+            Marshal.OffsetOf(typeof(NativeMethods.SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX), "UniqueProcessId").ToInt32();
+        private static readonly int ObjectTypeIndexFieldOffset =
+            Marshal.OffsetOf(typeof(NativeMethods.SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX), "ObjectTypeIndex").ToInt32();
+
         private readonly object _bufferLock = new object();
+        private readonly Dictionary<ushort, string> _objectTypeCache = new Dictionary<ushort, string>();
         private IntPtr _handleSnapshotBuffer = IntPtr.Zero;
         private int _handleSnapshotCapacity = 0;
         private bool _disposed;
@@ -31,13 +37,21 @@ namespace RoMulti
             {
                 if (_disposed) return;
                 _disposed = true;
-                if (_handleSnapshotBuffer != IntPtr.Zero)
-                {
-                    Marshal.FreeHGlobal(_handleSnapshotBuffer);
-                    _handleSnapshotBuffer = IntPtr.Zero;
-                    _handleSnapshotCapacity = 0;
-                }
+                FreeScanBuffer();
             }
+        }
+
+        internal void ReleaseScanBuffer()
+        {
+            lock (_bufferLock) FreeScanBuffer();
+        }
+
+        private void FreeScanBuffer()
+        {
+            if (_handleSnapshotBuffer == IntPtr.Zero) return;
+            Marshal.FreeHGlobal(_handleSnapshotBuffer);
+            _handleSnapshotBuffer = IntPtr.Zero;
+            _handleSnapshotCapacity = 0;
         }
 
         public static bool IsRunningAsAdmin()
@@ -59,7 +73,10 @@ namespace RoMulti
         public List<RobloxInstanceInfo> ScanRobloxInstances(
             IDictionary<int, string> customLabels,
             IDictionary<int, InstanceRole> roleMap,
-            bool includeMutexInLockState)
+            bool includeMutexInLockState,
+            bool scanHandleDetails,
+            ISet<int> restrictHandleScanPids = null,
+            bool queryAudioMute = true)
         {
             var result = new List<RobloxInstanceInfo>();
             var procMap = new Dictionary<ulong, RobloxInstanceInfo>();
@@ -83,7 +100,7 @@ namespace RoMulti
                         if (p.HasExited) continue;
 
                         int pid = p.Id;
-                        string exePath = TryGetProcessPath(p);
+                        string exePath = scanHandleDetails ? TryGetProcessPath(p) : null;
                         string versionTag = ExtractVersionTag(exePath);
                         DateTime startTime = DateTime.MinValue;
                         try { startTime = p.StartTime; } catch { }
@@ -151,23 +168,37 @@ namespace RoMulti
             }
 
             // Populate window handles & titles
-            var windowsByPid = MapBestWindowsByPid(procMap.Keys);
-            // Single-pass audio mute snapshot across active Windows Core Audio sessions
-            var mutedPids = AfkOptimizer.GetMutedPids();
+            CollectRobloxWindows(procMap);
+            // Only enumerate Windows Core Audio COM sessions when needed
+            HashSet<int> mutedPids = queryAudioMute ? AfkOptimizer.GetMutedPids() : null;
 
             foreach (var info in ordered)
             {
-                WindowCandidate win;
-                if (windowsByPid.TryGetValue((ulong)info.ProcessId, out win))
+                var primary = info.Windows
+                    .OrderBy(w => w.IsMinimized)
+                    .ThenByDescending(w => (long)w.Width * w.Height)
+                    .ThenBy(w => w.Handle.ToInt64())
+                    .FirstOrDefault();
+                if (primary != null)
                 {
-                    info.WindowHandle = win.Hwnd;
-                    info.WindowTitle = win.Title;
+                    info.WindowHandle = primary.Handle;
+                    info.WindowTitle = primary.Title;
                 }
-                info.IsAudioMuted = mutedPids.Contains(info.ProcessId);
+                if (mutedPids != null)
+                    info.IsAudioMuted = mutedPids.Contains(info.ProcessId);
             }
 
-            // Single fast system handle snapshot filtered to Roblox PIDs
-            var pidSet = new HashSet<ulong>(procMap.Keys);
+            if (!scanHandleDetails) return ordered;
+
+            // Single fast system handle snapshot filtered to target Roblox PIDs
+            var pidSet = new HashSet<ulong>();
+            foreach (ulong pid in procMap.Keys)
+            {
+                if (restrictHandleScanPids == null || restrictHandleScanPids.Contains((int)pid))
+                    pidSet.Add(pid);
+            }
+            if (pidSet.Count == 0) return ordered;
+
             Dictionary<ulong, bool> accessDeniedMap;
             var handlesByPid = QueryHandlesForPids(pidSet, out accessDeniedMap, filterToRobloxKeywords: true);
 
@@ -402,8 +433,9 @@ namespace RoMulti
                 {
                     attempts++;
                     if (attempts > 8) break;
-                    Marshal.FreeHGlobal(_handleSnapshotBuffer);
-                    _handleSnapshotCapacity = Math.Max(_handleSnapshotCapacity * 2, returnLength + 131072);
+                    int capacity = Math.Max(_handleSnapshotCapacity * 2, returnLength + 131072);
+                    FreeScanBuffer();
+                    _handleSnapshotCapacity = capacity;
                     _handleSnapshotBuffer = Marshal.AllocHGlobal(_handleSnapshotCapacity);
                 }
 
@@ -434,17 +466,29 @@ namespace RoMulti
                 }
 
                 IntPtr curProc = NativeMethods.GetCurrentProcess();
+                int scratchLen = 2048;
+                IntPtr scratchBuf = Marshal.AllocHGlobal(scratchLen);
                 try
                 {
+                    long baseAddr = entriesBase.ToInt64();
                     for (long i = 0; i < handleCount; i++)
                     {
-                        IntPtr entryPtr = new IntPtr(entriesBase.ToInt64() + i * entrySize);
-                        var entry = Marshal.PtrToStructure<NativeMethods.SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX>(entryPtr);
+                        IntPtr entryPtr = new IntPtr(baseAddr + i * entrySize);
 
-                        ulong pid = entry.UniqueProcessId.ToUInt64();
+                        // Fast PID check before full struct marshalling skips >99% of OS handles
+                        ulong pid = (ulong)Marshal.ReadIntPtr(entryPtr, UniquePidFieldOffset).ToInt64();
                         IntPtr hProc;
                         if (!procHandles.TryGetValue(pid, out hProc))
                             continue;
+
+                        // Fast cached kernel ObjectTypeIndex check skips >95% of non-sync handles before DuplicateHandle
+                        ushort typeIdx = (ushort)Marshal.ReadInt16(entryPtr, ObjectTypeIndexFieldOffset);
+                        string cachedType;
+                        bool hasCachedType = _objectTypeCache.TryGetValue(typeIdx, out cachedType);
+                        if (hasCachedType && !IsTargetSyncType(cachedType))
+                            continue;
+
+                        var entry = Marshal.PtrToStructure<NativeMethods.SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX>(entryPtr);
 
                         IntPtr dup;
                         if (!NativeMethods.DuplicateHandle(
@@ -461,11 +505,22 @@ namespace RoMulti
 
                         try
                         {
-                            string typeName = QueryObjectString(dup, NativeMethods.ObjectTypeInformation);
-                            if (typeName != "Event" && typeName != "Mutant" && typeName != "Semaphore")
+                            string typeName;
+                            if (hasCachedType)
+                            {
+                                typeName = cachedType;
+                            }
+                            else
+                            {
+                                typeName = QueryObjectString(dup, NativeMethods.ObjectTypeInformation, ref scratchBuf, ref scratchLen);
+                                if (!string.IsNullOrEmpty(typeName))
+                                    _objectTypeCache[typeIdx] = typeName;
+                            }
+
+                            if (!IsTargetSyncType(typeName))
                                 continue;
 
-                            string fullName = QueryObjectString(dup, NativeMethods.ObjectNameInformation);
+                            string fullName = QueryObjectString(dup, NativeMethods.ObjectNameInformation, ref scratchBuf, ref scratchLen);
                             if (string.IsNullOrEmpty(fullName))
                                 continue;
 
@@ -507,6 +562,8 @@ namespace RoMulti
                 }
                 finally
                 {
+                    if (scratchBuf != IntPtr.Zero)
+                        Marshal.FreeHGlobal(scratchBuf);
                     foreach (var kv in procHandles)
                     {
                         NativeMethods.CloseHandle(kv.Value);
@@ -517,106 +574,119 @@ namespace RoMulti
             return result;
         }
 
+        private static bool IsTargetSyncType(string typeName)
+        {
+            return typeName == "Event" || typeName == "Mutant" || typeName == "Semaphore";
+        }
+
         private static string QueryObjectString(IntPtr handle, int infoClass)
         {
             int len = 1024;
             IntPtr buf = Marshal.AllocHGlobal(len);
             try
             {
-                int retLen;
-                uint status = NativeMethods.NtQueryObject(handle, infoClass, buf, len, out retLen);
-                if (status == NativeMethods.STATUS_INFO_LENGTH_MISMATCH && retLen > 0)
-                {
-                    Marshal.FreeHGlobal(buf);
-                    len = retLen + 256;
-                    buf = Marshal.AllocHGlobal(len);
-                    status = NativeMethods.NtQueryObject(handle, infoClass, buf, len, out retLen);
-                }
-
-                if (status != NativeMethods.STATUS_SUCCESS)
-                    return null;
-
-                var us = Marshal.PtrToStructure<NativeMethods.UNICODE_STRING>(buf);
-                if (us.Length == 0 || us.Buffer == IntPtr.Zero)
-                    return string.Empty;
-
-                return Marshal.PtrToStringUni(us.Buffer, us.Length / 2);
+                return QueryObjectString(handle, infoClass, ref buf, ref len);
             }
             finally
             {
-                Marshal.FreeHGlobal(buf);
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
             }
         }
 
-        private struct WindowCandidate
+        private static string QueryObjectString(IntPtr handle, int infoClass, ref IntPtr buf, ref int len)
         {
-            public IntPtr Hwnd;
-            public string Title;
-            public string ClassName;
-            public int Score;
+            int retLen;
+            uint status = NativeMethods.NtQueryObject(handle, infoClass, buf, len, out retLen);
+            if (status == NativeMethods.STATUS_INFO_LENGTH_MISMATCH && retLen > 0)
+            {
+                Marshal.FreeHGlobal(buf);
+                len = retLen + 256;
+                buf = Marshal.AllocHGlobal(len);
+                status = NativeMethods.NtQueryObject(handle, infoClass, buf, len, out retLen);
+            }
+
+            if (status != NativeMethods.STATUS_SUCCESS)
+                return null;
+
+            var us = Marshal.PtrToStructure<NativeMethods.UNICODE_STRING>(buf);
+            if (us.Length == 0 || us.Buffer == IntPtr.Zero)
+                return string.Empty;
+
+            return Marshal.PtrToStringUni(us.Buffer, us.Length / 2);
         }
 
-        private static Dictionary<ulong, WindowCandidate> MapBestWindowsByPid(IEnumerable<ulong> targetPids)
+        private static void CollectRobloxWindows(Dictionary<ulong, RobloxInstanceInfo> processes)
         {
-            var pidSet = new HashSet<ulong>(targetPids);
-            var best = new Dictionary<ulong, WindowCandidate>();
+            var titleBuffer = new StringBuilder(256);
+            var classBuffer = new StringBuilder(128);
 
-            NativeMethods.EnumWindows((hWnd, lParam) =>
+            NativeMethods.EnumWindows((hwnd, lParam) =>
             {
                 uint pid;
-                NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
-                if (!pidSet.Contains(pid)) return true;
+                NativeMethods.GetWindowThreadProcessId(hwnd, out pid);
+                RobloxInstanceInfo info;
+                if (!processes.TryGetValue(pid, out info) || !NativeMethods.IsWindowVisible(hwnd) ||
+                    NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) != IntPtr.Zero)
+                    return true;
 
-                bool visible = NativeMethods.IsWindowVisible(hWnd);
-                var sbTitle = new StringBuilder(256);
-                var sbClass = new StringBuilder(128);
-                NativeMethods.GetWindowText(hWnd, sbTitle, sbTitle.Capacity);
-                NativeMethods.GetClassName(hWnd, sbClass, sbClass.Capacity);
+                titleBuffer.Clear();
+                classBuffer.Clear();
+                NativeMethods.GetWindowText(hwnd, titleBuffer, titleBuffer.Capacity);
+                NativeMethods.GetClassName(hwnd, classBuffer, classBuffer.Capacity);
+                string title = titleBuffer.ToString();
+                if (!string.Equals(classBuffer.ToString(), "WINDOWSCLIENT", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(title, "Roblox", StringComparison.OrdinalIgnoreCase))
+                    return true;
 
-                string title = sbTitle.ToString();
-                string cls = sbClass.ToString();
-
-                int score = 0;
-                if (visible) score += 100;
-                if (string.Equals(cls, "WINDOWSCLIENT", StringComparison.OrdinalIgnoreCase)) score += 200;
-                if (!string.IsNullOrWhiteSpace(title)) score += 50;
-
-                NativeMethods.RECT rect;
-                if (NativeMethods.GetWindowRect(hWnd, out rect))
+                bool minimized = NativeMethods.IsIconic(hwnd);
+                var rect = new NativeMethods.RECT();
+                if (!minimized) NativeMethods.GetWindowRect(hwnd, out rect);
+                info.Windows.Add(new RobloxWindowInfo
                 {
-                    int w = rect.Right - rect.Left;
-                    int h = rect.Bottom - rect.Top;
-                    if (w > 200 && h > 200) score += 40;
-                }
-
-                WindowCandidate existing;
-                if (!best.TryGetValue(pid, out existing) || score > existing.Score)
-                {
-                    best[pid] = new WindowCandidate
-                    {
-                        Hwnd = hWnd,
-                        Title = title,
-                        ClassName = cls,
-                        Score = score
-                    };
-                }
-
+                    Handle = hwnd,
+                    Title = title,
+                    Width = rect.Right - rect.Left,
+                    Height = rect.Bottom - rect.Top,
+                    IsMinimized = minimized,
+                    IsMaximized = NativeMethods.IsZoomed(hwnd),
+                    IsCloaked = NativeMethods.IsWindowCloaked(hwnd)
+                });
                 return true;
             }, IntPtr.Zero);
-
-            return best;
         }
 
         public static bool FocusWindow(IntPtr hwnd)
         {
-            if (hwnd == IntPtr.Zero) return false;
+            if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return false;
             if (NativeMethods.IsIconic(hwnd))
                 NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
             else
                 NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
 
+            NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY);
             NativeMethods.BringWindowToTop(hwnd);
-            return NativeMethods.SetForegroundWindow(hwnd);
+            return NativeMethods.GetForegroundWindow() == hwnd || NativeMethods.SetForegroundWindow(hwnd);
+        }
+
+        public static bool RestoreIfMinimizedOrMaximized(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return false;
+            if (NativeMethods.IsIconic(hwnd) || NativeMethods.IsZoomed(hwnd))
+                return NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+            return true;
+        }
+
+        public static bool TuckBehindWindow(IntPtr hwnd, IntPtr hostHwnd)
+        {
+            if (hwnd == IntPtr.Zero || hostHwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return false;
+            return NativeMethods.SetWindowPos(
+                hwnd,
+                hostHwnd,
+                0,
+                0,
+                0,
+                0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
         }
 
         public static bool RenameWindow(IntPtr hwnd, string newTitle)
@@ -739,14 +809,42 @@ namespace RoMulti
 
         public static bool KillProcess(int pid, out string error)
         {
+            return CloseOrKillProcess(pid, IntPtr.Zero, out error);
+        }
+
+        public static bool CloseOrKillProcess(int pid, IntPtr hwnd, out string error)
+        {
             error = null;
             try
             {
                 using (var p = Process.GetProcessById(pid))
                 {
+                    if (p.HasExited) return true;
+
+                    // Verify process identity to guard against PID reuse, then terminate directly.
+                    // Never send WM_CLOSE to RobloxPlayerBeta: Roblox's Systray handler spawns a
+                    // new tray process on WM_CLOSE that signals ROBLOX_singletonEvent and closes
+                    // sibling Roblox instances.
+                    if (!string.Equals(p.ProcessName, "RobloxPlayerBeta", StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = "PID " + pid + " is no longer a RobloxPlayerBeta process.";
+                        return false;
+                    }
+
                     p.Kill();
+                    p.WaitForExit(1500);
                     return true;
                 }
+            }
+            catch (ArgumentException)
+            {
+                // Process already exited
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                // Process exited between lookup and Kill
+                return true;
             }
             catch (Exception ex)
             {

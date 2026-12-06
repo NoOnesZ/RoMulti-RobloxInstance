@@ -7,9 +7,6 @@ namespace RoMulti
 {
     public static class AfkOptimizer
     {
-        public const int CompactWindowWidth = 520;
-        public const int CompactWindowHeight = 320;
-
         public static SystemMemoryStats GetSystemMemoryStats()
         {
             var status = new NativeMethods.MEMORYSTATUSEX();
@@ -98,9 +95,6 @@ namespace RoMulti
         {
             try
             {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
                 return NativeMethods.EmptyWorkingSet(NativeMethods.GetCurrentProcess());
             }
             catch
@@ -144,6 +138,17 @@ namespace RoMulti
 
                 int ecoErr = ecoOk ? 0 : Marshal.GetLastWin32Error();
 
+                // Lower Windows memory priority for AFK accounts so OS reclaims their idle pages first.
+                var memPrio = new NativeMethods.MEMORY_PRIORITY_INFORMATION
+                {
+                    MemoryPriority = enable ? NativeMethods.MEMORY_PRIORITY_VERY_LOW : NativeMethods.MEMORY_PRIORITY_NORMAL
+                };
+                NativeMethods.SetProcessInformation(
+                    hProc,
+                    NativeMethods.ProcessMemoryPriority,
+                    ref memPrio,
+                    Marshal.SizeOf(typeof(NativeMethods.MEMORY_PRIORITY_INFORMATION)));
+
                 bool prioOk = false;
                 try
                 {
@@ -181,15 +186,12 @@ namespace RoMulti
             }
         }
 
-        public static bool ResizeCompactNoActivate(IntPtr hwnd, int width, int height)
+        public static bool ResizeCompactNoActivate(int pid, IntPtr hwnd, int width, int height)
         {
-            if (hwnd == IntPtr.Zero) return false;
-
-            if (NativeMethods.IsIconic(hwnd))
-            {
-                // Restore without stealing focus from Main window, keeping DWM frame live for OCR
-                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
-            }
+            uint ownerPid;
+            if (hwnd == IntPtr.Zero || NativeMethods.GetWindowThreadProcessId(hwnd, out ownerPid) == 0 ||
+                ownerPid != (uint)pid || NativeMethods.IsIconic(hwnd) || NativeMethods.IsZoomed(hwnd))
+                return false;
 
             return NativeMethods.SetWindowPos(
                 hwnd,
@@ -201,7 +203,7 @@ namespace RoMulti
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
         }
 
-        public static AfkApplyResult ApplyRoleProfile(int pid, IntPtr hwnd, InstanceRole role, bool resizeWindow)
+        public static AfkApplyResult ApplyRoleProfile(int pid, InstanceRole role)
         {
             var res = new AfkApplyResult
             {
@@ -223,14 +225,9 @@ namespace RoMulti
             if (!res.AudioMuteUpdated && !string.IsNullOrEmpty(audioErr))
                 res.Warnings.Add(audioErr);
 
-            // 3. Compact window resize & RAM Trim (AFK Saver only — NEVER touch Main!)
+            // Trim once when entering AFK Saver. Repeated trims can make active pages fault back in.
             if (isAfk)
             {
-                if (resizeWindow && hwnd != IntPtr.Zero)
-                {
-                    res.WindowResized = ResizeCompactNoActivate(hwnd, CompactWindowWidth, CompactWindowHeight);
-                }
-
                 double beforeMb, afterMb;
                 string trimErr;
                 res.RamTrimmed = TrimWorkingSet(pid, out beforeMb, out afterMb, out trimErr);

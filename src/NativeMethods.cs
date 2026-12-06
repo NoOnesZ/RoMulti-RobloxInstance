@@ -29,6 +29,7 @@ namespace RoMulti
         public const int SW_MINIMIZE = 6;
         public const int SW_RESTORE = 9;
 
+        public static readonly IntPtr HWND_TOP = IntPtr.Zero;
         public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
 
         public const uint SWP_NOSIZE = 0x0001;
@@ -36,6 +37,11 @@ namespace RoMulti
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_FRAMECHANGED = 0x0020;
+        public const uint SWP_SHOWWINDOW = 0x0040;
+        public const uint SWP_ASYNCWINDOWPOS = 0x4000;
+
+        public const int WM_CLOSE = 0x0010;
+        public const int WM_EXITSIZEMOVE = 0x0232;
 
         public const uint PW_CLIENTONLY = 0x00000001;
         public const uint PW_RENDERFULLCONTENT = 0x00000002;
@@ -54,11 +60,22 @@ namespace RoMulti
         public const uint ASFW_ANY = 0xFFFFFFFF;
         public const uint PM_NOREMOVE = 0x0000;
 
+        public const int ProcessMemoryPriority = 0;
+        public const uint MEMORY_PRIORITY_VERY_LOW = 1;
+        public const uint MEMORY_PRIORITY_NORMAL = 5;
+
         public const int ProcessPowerThrottling = 4;
         public const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
         public const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
 
+        private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
         private const int DWMWA_CLOAKED = 14;
+        public const uint GW_OWNER = 4;
+        public const uint DWM_TNP_RECTDESTINATION = 0x00000001;
+        public const uint DWM_TNP_RECTSOURCE = 0x00000002;
+        public const uint DWM_TNP_OPACITY = 0x00000004;
+        public const uint DWM_TNP_VISIBLE = 0x00000008;
+        public const uint DWM_TNP_SOURCECLIENTAREAONLY = 0x00000010;
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 
@@ -94,6 +111,24 @@ namespace RoMulti
             public int Top;
             public int Right;
             public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SIZE
+        {
+            public int Width;
+            public int Height;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DWM_THUMBNAIL_PROPERTIES
+        {
+            public uint Flags;
+            public RECT Destination;
+            public RECT Source;
+            public byte Opacity;
+            [MarshalAs(UnmanagedType.Bool)] public bool Visible;
+            [MarshalAs(UnmanagedType.Bool)] public bool SourceClientAreaOnly;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -169,6 +204,12 @@ namespace RoMulti
             public uint PrivilegeCount;
             public LUID Luid;
             public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MEMORY_PRIORITY_INFORMATION
+        {
+            public uint MemoryPriority;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -250,6 +291,13 @@ namespace RoMulti
             int ProcessInformationSize);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetProcessInformation(
+            IntPtr hProcess,
+            int ProcessInformationClass,
+            ref MEMORY_PRIORITY_INFORMATION ProcessInformation,
+            int ProcessInformationSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
 
         [DllImport("psapi.dll", SetLastError = true)]
@@ -261,6 +309,15 @@ namespace RoMulti
         [DllImport("user32.dll")]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsZoomed(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ScreenToClient(IntPtr hwnd, ref POINT point);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
@@ -269,6 +326,9 @@ namespace RoMulti
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -334,7 +394,29 @@ namespace RoMulti
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("dwmapi.dll")]
+        public static extern int DwmRegisterThumbnail(IntPtr destination, IntPtr source, out IntPtr thumbnail);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmQueryThumbnailSourceSize(IntPtr thumbnail, out SIZE size);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmUpdateThumbnailProperties(IntPtr thumbnail, ref DWM_THUMBNAIL_PROPERTIES properties);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmUnregisterThumbnail(IntPtr thumbnail);
+
+        [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int attrValue, int attrSize);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT rect, int attrSize);
+
+        public static bool TryGetExtendedFrameBounds(IntPtr hwnd, out RECT rect)
+        {
+            rect = new RECT();
+            return hwnd != IntPtr.Zero &&
+                   DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out rect, Marshal.SizeOf(typeof(RECT))) == 0;
+        }
 
         public static bool IsWindowCloaked(IntPtr hwnd)
         {
