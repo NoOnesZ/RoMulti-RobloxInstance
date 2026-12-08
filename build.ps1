@@ -28,7 +28,7 @@ $refs = @(
     "/r:$framework\System.Core.dll"
 )
 
-$sources = @("NativeMethods", "Models", "InstanceSessionStore", "WindowStageLayout", "AfkOptimizer", "RobloxHandleEngine", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "Program") |
+$sources = @("NativeMethods", "Models", "InstanceSessionStore", "RobloxGraphicsSettings", "WindowStageLayout", "AfkOptimizer", "AntiAfkKeeper", "RobloxHandleEngine", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "Program") |
     ForEach-Object { Join-Path $root "src\$_.cs" }
 
 $cscArgs = @(

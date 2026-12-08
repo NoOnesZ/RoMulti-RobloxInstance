@@ -20,6 +20,7 @@ namespace RoMulti
         private const string AfkWindowSizeSetting = "AfkWindowSize";
         private AfkWindowSize _afkWindowSize = ReadAfkWindowSize();
         private readonly Dictionary<IntPtr, int> _sizedAfkWindows = new Dictionary<IntPtr, int>();
+        private readonly HashSet<IntPtr> _autoMinimizedAfkWindows = new HashSet<IntPtr>();
         private readonly Dictionary<IntPtr, SavedWindowState> _savedWindowStates = new Dictionary<IntPtr, SavedWindowState>();
         private readonly Dictionary<IntPtr, WindowTile> _tiles = new Dictionary<IntPtr, WindowTile>();
         private List<RobloxInstanceInfo> _latestScan = new List<RobloxInstanceInfo>();
@@ -173,6 +174,11 @@ namespace RoMulti
             var activeWindows = new HashSet<IntPtr>(scanned.SelectMany(inst => inst.Windows.Select(window => window.Handle)));
             foreach (var closedWindow in _sizedAfkWindows.Keys.Where(hwnd => !activeWindows.Contains(hwnd)).ToList())
                 _sizedAfkWindows.Remove(closedWindow);
+            _autoMinimizedAfkWindows.RemoveWhere(hwnd => !activeWindows.Contains(hwnd));
+
+            bool autoMin = _afkAutoMinimizeToggle != null && _afkAutoMinimizeToggle.IsChecked == true;
+            bool autoResize = _afkAutoResizeToggle != null && _afkAutoResizeToggle.IsChecked == true;
+            IntPtr fg = NativeMethods.GetForegroundWindow();
 
             var size = _afkWindowSize;
             foreach (var inst in scanned.Where(x => x.Role == InstanceRole.AfkSaver))
@@ -182,6 +188,20 @@ namespace RoMulti
                     if (_closed || size != _afkWindowSize) return;
                     // Do not fight the Live Stage while the user is actively controlling this window.
                     if (window.Handle == _dockedHwnd) continue;
+
+                    if (autoMin && window.Handle != fg && !window.IsMinimized &&
+                        !_autoMinimizedAfkWindows.Contains(window.Handle))
+                    {
+                        bool minimized = await Task.Run(() => AfkOptimizer.MinimizeWindowNoActivate(inst.ProcessId, window.Handle));
+                        if (minimized)
+                        {
+                            _autoMinimizedAfkWindows.Add(window.Handle);
+                            window.IsMinimized = true;
+                            continue;
+                        }
+                    }
+
+                    if (!autoResize) continue;
                     if (window.IsMinimized || window.IsMaximized) continue;
                     int ownerPid;
                     if (_sizedAfkWindows.TryGetValue(window.Handle, out ownerPid) && ownerPid == inst.ProcessId)
