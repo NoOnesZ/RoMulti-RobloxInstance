@@ -11,8 +11,11 @@ RoMulti adalah pengelola multi-instance Roblox untuk Windows x64 dengan **Live I
   - Klik **Release** (atau tekan `Esc`) untuk mengembalikan posisi dan ukuran jendela Roblox ke semula, atau klik **Pop Out** untuk membuka di desktop.
   - Tombol cepat **Control**, **Set AFK / Set Main**, **Rename**, **Pop Out**, **Release**, **Close (`✕`)** (tahan `Shift` untuk langsung tutup tanpa konfirmasi), serta **Wake All** tersedia langsung di tab Windows.
 - **Tab Instances:** Daftar akun Roblox yang berjalan, role Main / AFK Saver, memori, audio mute, dan inspeksi lock/handle.
-- **Hemat RAM & Optimasi Performa:** Handle scanner dengan cache `ObjectTypeIndex`, Windows `ProcessMemoryPriority` (`VERY_LOW`) untuk akun AFK Saver, auto-trim RAM akun AFK tiap 60 detik, dan tombol 1-klik **Optimize RAM** di status bar.
-- **Tema Dark / Light, Settings & Auto-Save Sesi:** Pilihan **Dark / Light**, **Auto-Unlock**, **Auto AFK Saver**, **Auto-trim AFK RAM**, **AFK Window Size** (Standard / Small / Mini), **Legacy Mutex**, serta status role & nama akun Roblox yang sedang berjalan otomatis tersimpan dan dipulihkan saat RoMulti dibuka ulang.
+- **Anti-AFK Keeper (Click Only / Movement Pattern):** Atur lewat tombol **Anti-AFK ▾** di top bar. Pilih **Click Only** (klik viewport aman tanpa gerak/skill) untuk game tanpa sistem anti-AFK khusus, atau **Movement Pattern** (patrol acak `W/S/D/A` + lompat + geser kamera halus) untuk game dengan deteksi anti-AFK ketat. Otomatis jeda saat kamu sedang aktif main.
+- **Hemat RAM, CPU & GPU (Ultra Saver):**
+  - Handle scanner dengan cache `ObjectTypeIndex`, Windows `ProcessMemoryPriority` (`VERY_LOW`), prioritas `Idle`, **Hard CPU Cap (8%) + Core Affinity**, auto-trim RAM akun AFK tiap 60 detik, opsi **Auto-minimize AFK (~0% GPU)**, serta tombol 1-klik **Optimize RAM**.
+  - **Low-Spec AFK Launch (Grafik 1 & 30 FPS):** Otomatis menerapkan Grafik 1 + 30 FPS saat menjalankan akun AFK (atau lewat tombol `+ Launch AFK` di **Settings ▾** / menu Tray) lalu mengembalikan settingan `GlobalBasicSettings_13.xml` akun Main.
+- **Tema Dark / Light, Settings & Auto-Save Sesi:** Semua preferensi (**Dark / Light**, **Auto-Unlock**, **Anti-AFK**, **Auto AFK Saver**, **Hard CPU Cap**, **Low-Spec Launch**, **AFK Window Size**) serta status role & nama akun Roblox aktif otomatis tersimpan dan dipulihkan saat RoMulti dibuka ulang.
 
 ## Build dari Source
 

@@ -141,6 +141,64 @@ namespace RoMulti
             catch (SecurityException) { Log("WARN", "Could not save setting: " + name); }
         }
 
+        private static string ReadStringSetting(string name, string defaultValue)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(ThemeRegistryPath))
+                {
+                    var val = key == null ? null : key.GetValue(name) as string;
+                    return string.IsNullOrEmpty(val) ? defaultValue : val;
+                }
+            }
+            catch (IOException) { return defaultValue; }
+            catch (UnauthorizedAccessException) { return defaultValue; }
+            catch (SecurityException) { return defaultValue; }
+        }
+
+        private void SaveStringSetting(string name, string value)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(ThemeRegistryPath))
+                    key.SetValue(name, value ?? "", RegistryValueKind.String);
+            }
+            catch (IOException) { Log("WARN", "Could not save setting: " + name); }
+            catch (UnauthorizedAccessException) { Log("WARN", "Could not save setting: " + name); }
+            catch (SecurityException) { Log("WARN", "Could not save setting: " + name); }
+        }
+
+        private static int ReadIntSetting(string name, int defaultValue)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(ThemeRegistryPath))
+                {
+                    if (key == null) return defaultValue;
+                    object val = key.GetValue(name);
+                    if (val is int) return (int)val;
+                    int parsed;
+                    if (val is string && int.TryParse((string)val, out parsed)) return parsed;
+                    return defaultValue;
+                }
+            }
+            catch (IOException) { return defaultValue; }
+            catch (UnauthorizedAccessException) { return defaultValue; }
+            catch (SecurityException) { return defaultValue; }
+        }
+
+        private void SaveIntSetting(string name, int value)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(ThemeRegistryPath))
+                    key.SetValue(name, value, RegistryValueKind.DWord);
+            }
+            catch (IOException) { Log("WARN", "Could not save setting: " + name); }
+            catch (UnauthorizedAccessException) { Log("WARN", "Could not save setting: " + name); }
+            catch (SecurityException) { Log("WARN", "Could not save setting: " + name); }
+        }
+
         private void ChangeTheme(bool dark)
         {
             if (_darkTheme == dark) return;

@@ -10,6 +10,7 @@ namespace RoMulti
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool DestroyIcon(IntPtr icon);
 
+        public const uint PROCESS_TERMINATE = 0x0001;
         public const uint PROCESS_DUP_HANDLE = 0x0040;
         public const uint PROCESS_SET_QUOTA = 0x0100;
         public const uint PROCESS_SET_INFORMATION = 0x0200;
@@ -27,6 +28,7 @@ namespace RoMulti
         public const int SW_SHOWNOACTIVATE = 4;
         public const int SW_SHOW = 5;
         public const int SW_MINIMIZE = 6;
+        public const int SW_SHOWMINNOACTIVE = 7;
         public const int SW_RESTORE = 9;
 
         public static readonly IntPtr HWND_TOP = IntPtr.Zero;
@@ -67,6 +69,10 @@ namespace RoMulti
         public const int ProcessPowerThrottling = 4;
         public const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
         public const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+
+        public const int JobObjectCpuRateControlInformation = 15;
+        public const uint JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x00000001;
+        public const uint JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP = 0x00000004;
 
         private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
         private const int DWMWA_CLOAKED = 14;
@@ -207,6 +213,13 @@ namespace RoMulti
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+        {
+            public uint ControlFlags;
+            public uint CpuRate;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct MEMORY_PRIORITY_INFORMATION
         {
             public uint MemoryPriority;
@@ -296,6 +309,30 @@ namespace RoMulti
             int ProcessInformationClass,
             ref MEMORY_PRIORITY_INFORMATION ProcessInformation,
             int ProcessInformationSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetProcessAffinityMask(
+            IntPtr hProcess,
+            out UIntPtr lpProcessAffinityMask,
+            out UIntPtr lpSystemAffinityMask);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetProcessAffinityMask(
+            IntPtr hProcess,
+            UIntPtr dwProcessAffinityMask);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetInformationJobObject(
+            IntPtr hJob,
+            int JobObjectInfoClass,
+            ref JOBOBJECT_CPU_RATE_CONTROL_INFORMATION lpJobObjectInfo,
+            uint cbJobObjectInfoLength);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);

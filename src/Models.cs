@@ -86,6 +86,8 @@ namespace RoMulti
         public double BeforeWorkingSetMB { get; set; }
         public double AfterWorkingSetMB { get; set; }
         public bool EcoQoSApplied { get; set; }
+        public bool CpuCapApplied { get; set; }
+        public bool CoreAffinityApplied { get; set; }
         public bool AudioMuteUpdated { get; set; }
         public List<string> Warnings { get; set; }
 

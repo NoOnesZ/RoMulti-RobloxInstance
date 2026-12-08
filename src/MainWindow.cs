@@ -47,23 +47,39 @@ namespace RoMulti
         private readonly ObservableCollection<ActivityEntry> _activityEntries = new ObservableCollection<ActivityEntry>();
 
         private readonly DispatcherTimer _refreshTimer;
+        private readonly DispatcherTimer _antiAfkTimer;
         private DateTime _lastFullHandleScanUtc = DateTime.MinValue;
         private DateTime _lastAutoTrimUtc = DateTime.UtcNow;
+        private DateTime _nextAfkPulseUtc = DateTime.UtcNow.AddMinutes(8);
+        private DateTime _nextMainPulseUtc = DateTime.UtcNow.AddMinutes(8);
         private string _lastSavedSessionPayload;
+        private AntiAfkMode _antiAfkMode = AntiAfkMode.ClickOnly;
+        private int _antiAfkIntervalMinutes = 8;
+        private bool _antiAfkPulsing;
         private bool _updatingRows;
         private bool _isExiting;
         private bool _closed;
         private int _selectedPid = -1;
         private bool _activityDrawerOpen;
 
-        // UI Controls — Top App Bar & Settings Flyout
+        // UI Controls — Top App Bar, Anti-AFK & Settings Flyouts
         private RadioButton _windowsTab;
         private RadioButton _instancesTab;
         private ToggleButton _autoUnlockToggle;
         private ToggleButton _includeMutexToggle;
         private ToggleButton _autoAfkToggle;
+        private ToggleButton _afkAutoResizeToggle;
         private ToggleButton _autoTrimAfkToggle;
+        private ToggleButton _afkLowSpecLaunchToggle;
+        private ToggleButton _afkCpuCapToggle;
+        private ToggleButton _afkAutoMinimizeToggle;
         private Button _unlockAllBtn;
+        private Button _antiAfkMenuBtn;
+        private Popup _antiAfkPopup;
+        private ToggleButton _antiAfkEnabledToggle;
+        private ToggleButton _antiAfkMainToggle;
+        private TextBlock _antiAfkCountdownText;
+        private TextBlock _antiAfkModeDescText;
         private Popup _settingsPopup;
 
         // UI Controls — Instances & Handles Tab
@@ -78,10 +94,13 @@ namespace RoMulti
         private TextBlock _statusMainText;
         private TextBlock _statusRamText;
         private TextBlock _statusAfkSizeText;
+        private TextBlock _statusAntiAfkSep;
+        private TextBlock _statusAntiAfkText;
         private Border _activityDrawer;
         private Button _activityToggleBtn;
         private Forms.NotifyIcon _trayIcon;
         private Forms.ToolStripMenuItem _trayAutoUnlockItem;
+        private Forms.ToolStripMenuItem _trayAntiAfkItem;
 
         private sealed class ActivityEntry
         {
@@ -149,8 +168,15 @@ namespace RoMulti
             Deactivated += (s, e) => OnHostActivationChanged(false);
             Closing += OnWindowClosing;
 
+            _antiAfkMode = string.Equals(ReadStringSetting("AntiAfkMode", "ClickOnly"), "MovementPattern", StringComparison.OrdinalIgnoreCase)
+                ? AntiAfkMode.MovementPattern
+                : AntiAfkMode.ClickOnly;
+            int savedInterval = ReadIntSetting("AntiAfkIntervalMin", 8);
+            _antiAfkIntervalMinutes = (savedInterval == 5 || savedInterval == 8 || savedInterval == 12 || savedInterval == 15) ? savedInterval : 8;
+
             BuildUi();
             InitTrayIcon();
+            UpdateAntiAfkVisuals();
 
             Log("INFO", "RoMulti started (" + (RobloxHandleEngine.IsRunningAsAdmin() ? "Administrator" : "Standard User") + ").");
 
@@ -160,6 +186,17 @@ namespace RoMulti
             };
             _refreshTimer.Tick += async (s, e) => await RefreshAsync(allowAutoActions: true);
             _refreshTimer.Start();
+
+            _antiAfkTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(1)
+            };
+            _antiAfkTimer.Tick += async (s, e) => await RunAntiAfkTimerTickAsync();
+            if (_antiAfkEnabledToggle.IsChecked == true)
+            {
+                ScheduleNextAntiAfkPulses();
+                _antiAfkTimer.Start();
+            }
 
             Loaded += async (s, e) =>
             {
@@ -332,16 +369,33 @@ namespace RoMulti
             right.Children.Add(_unlockAllBtn);
 
             var launchBtn = CreateActionButton("+ Launch Roblox", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue);
-            launchBtn.Margin = new Thickness(0, 0, 10, 0);
-            launchBtn.Click += (s, e) => LaunchNewRoblox();
+            launchBtn.Margin = new Thickness(0, 0, 8, 0);
+            launchBtn.Click += (s, e) => LaunchNewRoblox(forceLowSpec: false);
             right.Children.Add(launchBtn);
+
+            _antiAfkMenuBtn = CreateCompactButton("Anti-AFK ▾", BgElevated, TextPrimary, BorderSubtle);
+            _antiAfkMenuBtn.Padding = new Thickness(11, 5, 11, 5);
+            _antiAfkMenuBtn.Margin = new Thickness(0, 0, 8, 0);
+            _antiAfkMenuBtn.ToolTip = "Configure Anti-AFK mode (Click Only or Movement Pattern) and interval";
+            _antiAfkPopup = BuildAntiAfkPopup(_antiAfkMenuBtn);
+            _antiAfkMenuBtn.Click += (s, e) =>
+            {
+                if (_settingsPopup != null) _settingsPopup.IsOpen = false;
+                _antiAfkPopup.IsOpen = !_antiAfkPopup.IsOpen;
+            };
+            right.Children.Add(_antiAfkMenuBtn);
+            right.Children.Add(_antiAfkPopup);
 
             var settingsBtn = CreateCompactButton("Settings ▾", BgElevated, TextPrimary, BorderSubtle);
             settingsBtn.Padding = new Thickness(11, 5, 11, 5);
             settingsBtn.Margin = new Thickness(0, 0, 8, 0);
-            settingsBtn.ToolTip = "AFK window size, window tiling, auto-AFK, and app options";
+            settingsBtn.ToolTip = "AFK window size, Low-Spec Graphics 1 / 30 FPS launch, CPU cap, and app options";
             _settingsPopup = BuildSettingsPopup(settingsBtn);
-            settingsBtn.Click += (s, e) => { _settingsPopup.IsOpen = !_settingsPopup.IsOpen; };
+            settingsBtn.Click += (s, e) =>
+            {
+                if (_antiAfkPopup != null) _antiAfkPopup.IsOpen = false;
+                _settingsPopup.IsOpen = !_settingsPopup.IsOpen;
+            };
             right.Children.Add(settingsBtn);
             right.Children.Add(_settingsPopup);
 
@@ -354,42 +408,324 @@ namespace RoMulti
             return bar;
         }
 
+        private Popup BuildAntiAfkPopup(UIElement target)
+        {
+            var stack = new StackPanel { Width = 304 };
+
+            var headerRow = new Grid { Margin = new Thickness(2, 0, 2, 10) };
+            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            headerRow.Children.Add(new TextBlock
+            {
+                Text = "Anti-AFK Keeper",
+                FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            _antiAfkCountdownText = new TextBlock
+            {
+                Text = "Paused",
+                FontSize = 11.5,
+                Foreground = TextSecondary,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(_antiAfkCountdownText, 1);
+            headerRow.Children.Add(_antiAfkCountdownText);
+            stack.Children.Add(headerRow);
+
+            _antiAfkEnabledToggle = CreateModernSwitch(
+                "Enable Anti-AFK",
+                ReadBoolSetting("AntiAfkEnabled", false),
+                "Automatically prevent Roblox 20-minute AFK disconnect on AFK Saver accounts");
+            _antiAfkEnabledToggle.Margin = new Thickness(2, 0, 2, 10);
+            _antiAfkEnabledToggle.Checked += (s, e) =>
+            {
+                SaveBoolSetting("AntiAfkEnabled", true);
+                ScheduleNextAntiAfkPulses();
+                if (_antiAfkTimer != null) _antiAfkTimer.Start();
+                UpdateAntiAfkVisuals();
+                Log("OK", string.Format("Anti-AFK enabled ({0}, every ~{1}m).",
+                    _antiAfkMode == AntiAfkMode.ClickOnly ? "Click Only" : "Movement Pattern",
+                    _antiAfkIntervalMinutes));
+            };
+            _antiAfkEnabledToggle.Unchecked += (s, e) =>
+            {
+                SaveBoolSetting("AntiAfkEnabled", false);
+                if (_antiAfkTimer != null) _antiAfkTimer.Stop();
+                UpdateAntiAfkVisuals();
+                Log("INFO", "Anti-AFK paused.");
+            };
+            stack.Children.Add(_antiAfkEnabledToggle);
+
+            // Mode selector: Click Only vs Movement Pattern
+            stack.Children.Add(new TextBlock
+            {
+                Text = "Anti-AFK Mode",
+                FontSize = 11.5,
+                Foreground = TextSecondary,
+                Margin = new Thickness(2, 0, 2, 5)
+            });
+
+            var modePill = new Border
+            {
+                Background = BgCanvas,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(3)
+            };
+            var modeGrid = new Grid();
+            modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var clickOpt = CreateSegmentOption("Click Only", "AntiAfkModeGroup", _antiAfkMode == AntiAfkMode.ClickOnly);
+            clickOpt.MinWidth = 0;
+            clickOpt.MinHeight = 27;
+            clickOpt.FontSize = 12;
+            clickOpt.Padding = new Thickness(6, 3, 6, 3);
+            clickOpt.Checked += (s, e) =>
+            {
+                if (_antiAfkMode == AntiAfkMode.ClickOnly) return;
+                _antiAfkMode = AntiAfkMode.ClickOnly;
+                SaveStringSetting("AntiAfkMode", "ClickOnly");
+                UpdateAntiAfkVisuals();
+                Log("INFO", "Anti-AFK mode set to Click Only.");
+            };
+            Grid.SetColumn(clickOpt, 0);
+            modeGrid.Children.Add(clickOpt);
+
+            var moveOpt = CreateSegmentOption("Movement Pattern", "AntiAfkModeGroup", _antiAfkMode == AntiAfkMode.MovementPattern);
+            moveOpt.MinWidth = 0;
+            moveOpt.MinHeight = 27;
+            moveOpt.FontSize = 12;
+            moveOpt.Padding = new Thickness(6, 3, 6, 3);
+            moveOpt.Margin = new Thickness(3, 0, 0, 0);
+            moveOpt.Checked += (s, e) =>
+            {
+                if (_antiAfkMode == AntiAfkMode.MovementPattern) return;
+                _antiAfkMode = AntiAfkMode.MovementPattern;
+                SaveStringSetting("AntiAfkMode", "MovementPattern");
+                UpdateAntiAfkVisuals();
+                Log("INFO", "Anti-AFK mode set to Movement Pattern.");
+            };
+            Grid.SetColumn(moveOpt, 1);
+            modeGrid.Children.Add(moveOpt);
+            modePill.Child = modeGrid;
+            stack.Children.Add(modePill);
+
+            _antiAfkModeDescText = new TextBlock
+            {
+                FontSize = 11,
+                Foreground = TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 5, 2, 10)
+            };
+            stack.Children.Add(_antiAfkModeDescText);
+
+            // Interval selector: 5m | 8m | 12m | 15m
+            stack.Children.Add(new TextBlock
+            {
+                Text = "Pulse interval (randomized ±40s)",
+                FontSize = 11.5,
+                Foreground = TextSecondary,
+                Margin = new Thickness(2, 0, 2, 5)
+            });
+
+            var intPill = new Border
+            {
+                Background = BgCanvas,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(3),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var intGrid = new Grid();
+            int[] intervals = new[] { 5, 8, 12, 15 };
+            for (int i = 0; i < intervals.Length; i++)
+                intGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            for (int i = 0; i < intervals.Length; i++)
+            {
+                int mins = intervals[i];
+                var btn = CreateSegmentOption(mins + "m", "AntiAfkIntervalGroup", _antiAfkIntervalMinutes == mins);
+                btn.MinWidth = 0;
+                btn.MinHeight = 25;
+                btn.FontSize = 12;
+                btn.Padding = new Thickness(4, 2, 4, 2);
+                btn.Margin = i > 0 ? new Thickness(3, 0, 0, 0) : new Thickness(0);
+                btn.Checked += (s, e) =>
+                {
+                    if (_antiAfkIntervalMinutes == mins) return;
+                    _antiAfkIntervalMinutes = mins;
+                    SaveIntSetting("AntiAfkIntervalMin", mins);
+                    if (_antiAfkEnabledToggle != null && _antiAfkEnabledToggle.IsChecked == true)
+                        ScheduleNextAntiAfkPulses();
+                    UpdateAntiAfkVisuals();
+                };
+                Grid.SetColumn(btn, i);
+                intGrid.Children.Add(btn);
+            }
+            intPill.Child = intGrid;
+            stack.Children.Add(intPill);
+
+            _antiAfkMainToggle = CreateModernSwitch(
+                "Also keep Main awake (when idle >2m)",
+                ReadBoolSetting("AntiAfkIncludeMain", false),
+                "Only pulses your Main account if you haven't touched mouse/keyboard for 2+ minutes");
+            _antiAfkMainToggle.Margin = new Thickness(2, 0, 2, 12);
+            _antiAfkMainToggle.Checked += (s, e) =>
+            {
+                SaveBoolSetting("AntiAfkIncludeMain", true);
+                _nextMainPulseUtc = DateTime.UtcNow.Add(AntiAfkKeeper.GetRandomizedNextDelay(_antiAfkIntervalMinutes));
+            };
+            _antiAfkMainToggle.Unchecked += (s, e) => SaveBoolSetting("AntiAfkIncludeMain", false);
+            stack.Children.Add(_antiAfkMainToggle);
+
+            var pulseNowBtn = CreateActionButton("Test Pulse Now", AccentBlueBg, AccentBlue, AccentBlue);
+            pulseNowBtn.ToolTip = "Run one immediate Anti-AFK pulse on open AFK Saver windows (restores focus & cursor)";
+            pulseNowBtn.Click += async (s, e) =>
+            {
+                _antiAfkPopup.IsOpen = false;
+                await RunManualAntiAfkPulseAsync();
+            };
+            stack.Children.Add(pulseNowBtn);
+
+            var card = new Border
+            {
+                Background = BgSurface,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(14),
+                Margin = new Thickness(6),
+                Effect = new DropShadowEffect
+                {
+                    Color = Colors.Black,
+                    Opacity = 0.35,
+                    BlurRadius = 18,
+                    ShadowDepth = 4
+                },
+                Child = stack
+            };
+
+            return new Popup
+            {
+                PlacementTarget = target,
+                Placement = PlacementMode.Bottom,
+                HorizontalOffset = -170,
+                VerticalOffset = 6,
+                StaysOpen = false,
+                AllowsTransparency = true,
+                Child = card
+            };
+        }
+
         private Popup BuildSettingsPopup(UIElement target)
         {
-            var stack = new StackPanel { Width = 290 };
+            var stack = new StackPanel { Width = 310 };
 
             stack.Children.Add(new TextBlock
             {
-                Text = "Preferences",
+                Text = "Preferences & AFK Power Saver",
                 FontSize = 13.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimary,
                 Margin = new Thickness(2, 0, 2, 10)
             });
 
-            // AFK Window Size segmented picker
-            stack.Children.Add(new TextBlock
+            // AFK Window Size toggle + segmented picker
+            _afkAutoResizeToggle = CreateModernSwitch(
+                "Auto-resize AFK windows",
+                ReadBoolSetting("AfkAutoResize", true),
+                "Automatically resize AFK Saver windows to the compact preset below");
+            _afkAutoResizeToggle.Margin = new Thickness(2, 0, 2, 6);
+            var afkSizePicker = BuildAfkSizeSegmentPicker();
+            afkSizePicker.IsEnabled = _afkAutoResizeToggle.IsChecked == true;
+            afkSizePicker.Opacity = _afkAutoResizeToggle.IsChecked == true ? 1.0 : 0.45;
+            _afkAutoResizeToggle.Checked += async (s, e) =>
             {
-                Text = "AFK Saver window size",
-                FontSize = 11.5,
-                Foreground = TextSecondary,
-                Margin = new Thickness(2, 0, 2, 5)
-            });
-            stack.Children.Add(BuildAfkSizeSegmentPicker());
+                SaveBoolSetting("AfkAutoResize", true);
+                afkSizePicker.IsEnabled = true;
+                afkSizePicker.Opacity = 1.0;
+                _sizedAfkWindows.Clear();
+                if (_statusAfkSizeText != null) _statusAfkSizeText.Text = "AFK Size: " + _afkWindowSize.Name;
+                Log("INFO", "AFK auto-resize enabled (" + _afkWindowSize.Name + ").");
+                await RefreshAsync(allowAutoActions: false);
+            };
+            _afkAutoResizeToggle.Unchecked += (s, e) =>
+            {
+                SaveBoolSetting("AfkAutoResize", false);
+                afkSizePicker.IsEnabled = false;
+                afkSizePicker.Opacity = 0.45;
+                if (_statusAfkSizeText != null) _statusAfkSizeText.Text = "AFK Size: Keep";
+                Log("INFO", "AFK auto-resize disabled — keeping current Roblox window sizes.");
+            };
+            stack.Children.Add(_afkAutoResizeToggle);
+            stack.Children.Add(afkSizePicker);
 
             stack.Children.Add(new Border
             {
                 Height = 1,
                 Background = BorderSubtle,
                 Opacity = 0.6,
-                Margin = new Thickness(0, 11, 0, 10)
+                Margin = new Thickness(0, 10, 0, 9)
             });
+
+            _afkLowSpecLaunchToggle = CreateModernSwitch(
+                "AFK launch: Graphics 1 & 30 FPS cap",
+                ReadBoolSetting("AfkLowSpecLaunch", true),
+                "Temporarily sets Roblox Graphics=1 and 30 FPS when launching AFK accounts, then restores Main settings");
+            _afkLowSpecLaunchToggle.Margin = new Thickness(2, 0, 2, 8);
+            _afkLowSpecLaunchToggle.Checked += (s, e) => { SaveBoolSetting("AfkLowSpecLaunch", true); Log("INFO", "Low-spec AFK launch (Graphics 1, 30 FPS) enabled."); };
+            _afkLowSpecLaunchToggle.Unchecked += (s, e) => { SaveBoolSetting("AfkLowSpecLaunch", false); Log("INFO", "Low-spec AFK launch disabled."); };
+            stack.Children.Add(_afkLowSpecLaunchToggle);
+
+            _afkCpuCapToggle = CreateModernSwitch(
+                "Hard CPU cap (8%) + Core Affinity",
+                ReadBoolSetting("AfkCpuCapEnabled", true),
+                "Limits AFK Saver Roblox processes to 8% CPU on last cores (dramatically cuts FPS, heat & GPU load)");
+            _afkCpuCapToggle.Margin = new Thickness(2, 0, 2, 8);
+            _afkCpuCapToggle.Checked += async (s, e) =>
+            {
+                SaveBoolSetting("AfkCpuCapEnabled", true);
+                await ReapplyAfkCpuCapToAllAsync(true);
+            };
+            _afkCpuCapToggle.Unchecked += async (s, e) =>
+            {
+                SaveBoolSetting("AfkCpuCapEnabled", false);
+                await ReapplyAfkCpuCapToAllAsync(false);
+            };
+            stack.Children.Add(_afkCpuCapToggle);
+
+            _afkAutoMinimizeToggle = CreateModernSwitch(
+                "Auto-minimize AFK windows (~0% GPU)",
+                ReadBoolSetting("AfkAutoMinimize", false),
+                "Minimizes non-docked AFK windows for maximum GPU savings (pauses live sidebar preview until woken)");
+            _afkAutoMinimizeToggle.Margin = new Thickness(2, 0, 2, 8);
+            _afkAutoMinimizeToggle.Checked += async (s, e) =>
+            {
+                SaveBoolSetting("AfkAutoMinimize", true);
+                _autoMinimizedAfkWindows.Clear();
+                Log("INFO", "Auto-minimize AFK windows enabled.");
+                await RefreshAsync(allowAutoActions: false);
+            };
+            _afkAutoMinimizeToggle.Unchecked += (s, e) =>
+            {
+                SaveBoolSetting("AfkAutoMinimize", false);
+                _autoMinimizedAfkWindows.Clear();
+                Log("INFO", "Auto-minimize AFK windows disabled.");
+            };
+            stack.Children.Add(_afkAutoMinimizeToggle);
 
             _autoAfkToggle = CreateModernSwitch(
                 "Auto AFK Saver for new accounts",
                 ReadBoolSetting("AutoAfkSaver", false),
                 "Automatically set newly launched Roblox clients (after Main) to AFK Saver");
-            _autoAfkToggle.Margin = new Thickness(2, 0, 2, 9);
+            _autoAfkToggle.Margin = new Thickness(2, 0, 2, 8);
             _autoAfkToggle.Checked += (s, e) => { SaveBoolSetting("AutoAfkSaver", true); Log("INFO", "Auto AFK Saver enabled."); };
             _autoAfkToggle.Unchecked += (s, e) => { SaveBoolSetting("AutoAfkSaver", false); Log("INFO", "Auto AFK Saver disabled."); };
             stack.Children.Add(_autoAfkToggle);
@@ -398,7 +734,7 @@ namespace RoMulti
                 "Auto-trim AFK RAM every 60s",
                 ReadBoolSetting("AutoTrimAfkRam", true),
                 "Periodically reclaim idle RAM from non-focused AFK Saver accounts and RoMulti");
-            _autoTrimAfkToggle.Margin = new Thickness(2, 0, 2, 9);
+            _autoTrimAfkToggle.Margin = new Thickness(2, 0, 2, 8);
             _autoTrimAfkToggle.Checked += (s, e) => { SaveBoolSetting("AutoTrimAfkRam", true); Log("INFO", "Auto-trim AFK RAM enabled."); };
             _autoTrimAfkToggle.Unchecked += (s, e) => { SaveBoolSetting("AutoTrimAfkRam", false); Log("INFO", "Auto-trim AFK RAM disabled."); };
             stack.Children.Add(_autoTrimAfkToggle);
@@ -420,18 +756,21 @@ namespace RoMulti
                 Height = 1,
                 Background = BorderSubtle,
                 Opacity = 0.6,
-                Margin = new Thickness(0, 10, 0, 10)
+                Margin = new Thickness(0, 9, 0, 9)
             });
+
+            var launchAfkBtn = CreateCompactButton("+ Launch AFK (Graphics 1 · 30 FPS)", TealBg, TealAccent, TealAccent);
+            launchAfkBtn.FontWeight = FontWeights.SemiBold;
+            launchAfkBtn.Margin = new Thickness(0, 0, 0, 8);
+            launchAfkBtn.ToolTip = "Launch a new Roblox instance with Graphics 1 & 30 FPS cap without changing your Main settings";
+            launchAfkBtn.Click += (s, e) =>
+            {
+                _settingsPopup.IsOpen = false;
+                LaunchNewRoblox(forceLowSpec: true);
+            };
+            stack.Children.Add(launchAfkBtn);
 
             // Quick Layout & App Actions
-            stack.Children.Add(new TextBlock
-            {
-                Text = "Desktop layout & window",
-                FontSize = 11.5,
-                Foreground = TextSecondary,
-                Margin = new Thickness(2, 0, 2, 6)
-            });
-
             var layoutGrid = new Grid();
             layoutGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             layoutGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
@@ -887,12 +1226,35 @@ namespace RoMulti
 
             _statusAfkSizeText = new TextBlock
             {
-                Text = "AFK Size: " + _afkWindowSize.Name,
+                Text = (_afkAutoResizeToggle != null && _afkAutoResizeToggle.IsChecked == true)
+                    ? ("AFK Size: " + _afkWindowSize.Name)
+                    : "AFK Size: Keep",
                 FontSize = 12,
                 Foreground = TextSecondary,
                 VerticalAlignment = VerticalAlignment.Center
             };
             left.Children.Add(_statusAfkSizeText);
+
+            _statusAntiAfkSep = new TextBlock
+            {
+                Text = "  ·  ",
+                FontSize = 12,
+                Foreground = BorderSubtle,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            left.Children.Add(_statusAntiAfkSep);
+
+            _statusAntiAfkText = new TextBlock
+            {
+                Text = "",
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Foreground = StatusGreen,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            left.Children.Add(_statusAntiAfkText);
 
             Grid.SetColumn(left, 0);
             grid.Children.Add(left);
@@ -1182,7 +1544,10 @@ namespace RoMulti
                 _cachedAudioMuted.Remove(deadPid);
             foreach (int deadPid in _restoredSession.Keys.Where(pid => !activePids.Contains(pid)).ToList())
                 _restoredSession.Remove(deadPid);
+            foreach (int deadPid in _appliedAfkPids.Where(pid => !activePids.Contains(pid)).ToList())
+                AfkOptimizer.ReleaseJobForDeadPid(deadPid);
             _appliedAfkPids.RemoveWhere(pid => !activePids.Contains(pid));
+            AntiAfkKeeper.PruneDeadPids(activePids);
         }
 
         private void UpdateInstanceRoles(List<RobloxInstanceInfo> scanned, bool autoAfkNew)
@@ -1274,7 +1639,8 @@ namespace RoMulti
 
                 if (_appliedAfkPids.Add(inst.ProcessId))
                 {
-                    var result = await Task.Run(() => AfkOptimizer.ApplyRoleProfile(inst.ProcessId, InstanceRole.AfkSaver));
+                    bool useCpuCap = _afkCpuCapToggle != null && _afkCpuCapToggle.IsChecked == true;
+                    var result = await Task.Run(() => AfkOptimizer.ApplyRoleProfile(inst.ProcessId, InstanceRole.AfkSaver, useCpuCap, 8));
                     LogAfkApplyResult(inst.Label, result);
                     inst.IsAudioMuted |= result.AudioMuteUpdated;
                 }
@@ -1494,7 +1860,9 @@ namespace RoMulti
                 robloxRamStr);
 
             if (_statusAfkSizeText != null)
-                _statusAfkSizeText.Text = "AFK Size: " + _afkWindowSize.Name;
+                _statusAfkSizeText.Text = (_afkAutoResizeToggle != null && _afkAutoResizeToggle.IsChecked == true)
+                    ? ("AFK Size: " + _afkWindowSize.Name)
+                    : "AFK Size: Keep";
 
             if (_instancesSummaryText != null)
             {
@@ -1537,7 +1905,11 @@ namespace RoMulti
                 if (newRole == InstanceRole.Main)
                 {
                     _appliedAfkPids.Remove(pid);
-                    foreach (var window in target.Windows) _sizedAfkWindows.Remove(window.Handle);
+                    foreach (var window in target.Windows)
+                    {
+                        _sizedAfkWindows.Remove(window.Handle);
+                        _autoMinimizedAfkWindows.Remove(window.Handle);
+                    }
                 }
                 else
                 {
@@ -1545,7 +1917,8 @@ namespace RoMulti
                 }
 
                 PersistInstanceSession();
-                var result = await Task.Run(() => AfkOptimizer.ApplyRoleProfile(pid, newRole));
+                bool useCpuCap = _afkCpuCapToggle != null && _afkCpuCapToggle.IsChecked == true;
+                var result = await Task.Run(() => AfkOptimizer.ApplyRoleProfile(pid, newRole, useCpuCap, 8));
                 LogAfkApplyResult(target.Label, result);
             }
             finally
@@ -1562,11 +1935,12 @@ namespace RoMulti
                 string ramNote = res.RamTrimmed
                     ? string.Format("RAM {0:0} → {1:0} MB", res.BeforeWorkingSetMB, res.AfterWorkingSetMB)
                     : "RAM unchanged";
-                Log("OK", string.Format("AFK Saver enabled for {0} ({1}, Eco mode, muted).", label, ramNote));
+                string cpuNote = res.CpuCapApplied ? ", 8% CPU cap" : "";
+                Log("OK", string.Format("AFK Saver ON for {0} ({1}, Idle/Eco{2}, muted).", label, ramNote, cpuNote));
             }
             else
             {
-                Log("OK", string.Format("Restored Main mode for {0}.", label));
+                Log("OK", string.Format("Restored full Main performance for {0}.", label));
             }
 
             foreach (string w in res.Warnings)
@@ -1840,7 +2214,7 @@ namespace RoMulti
             await RefreshAsync(allowAutoActions: false);
         }
 
-        private void LaunchNewRoblox()
+        private void LaunchNewRoblox(bool forceLowSpec = false)
         {
             if (_instances.Any(x => x.State == SingletonState.Locked))
             {
@@ -1860,9 +2234,215 @@ namespace RoMulti
                 }
             }
 
+            bool hasMainRunning = _instances.Any(x => x.Role == InstanceRole.Main);
+            bool autoAfkEnabled = _autoAfkToggle != null && _autoAfkToggle.IsChecked == true;
+            bool lowSpecEnabled = _afkLowSpecLaunchToggle != null && _afkLowSpecLaunchToggle.IsChecked == true;
+            bool applyLowSpec = forceLowSpec || (lowSpecEnabled && autoAfkEnabled && hasMainRunning);
+
+            bool swappedXml = false;
+            if (applyLowSpec)
+            {
+                string swapNote;
+                swappedXml = RobloxGraphicsSettings.BeginTemporaryLowSpecLaunch(30, out swapNote);
+                if (!swappedXml && !string.IsNullOrEmpty(swapNote))
+                    Log("WARN", swapNote);
+            }
+
             string msg;
             bool ok = RobloxHandleEngine.LaunchNewRobloxClient(out msg);
-            Log(ok ? "OK" : "ERR", msg);
+            if (swappedXml)
+            {
+                if (ok)
+                {
+                    RobloxGraphicsSettings.ScheduleRestoreAfterLaunch(6000);
+                    Log("OK", "Launched AFK Roblox at Graphics 1 & 30 FPS (Main settings auto-restore in 6s).");
+                }
+                else
+                {
+                    RobloxGraphicsSettings.EndTemporaryLowSpecLaunch();
+                    Log("ERR", msg);
+                }
+            }
+            else
+            {
+                Log(ok ? "OK" : "ERR", msg);
+            }
+        }
+
+        private async Task ReapplyAfkCpuCapToAllAsync(bool enable)
+        {
+            var afkPids = _instances.Where(x => x.Role == InstanceRole.AfkSaver).Select(x => x.ProcessId).ToList();
+            if (afkPids.Count > 0)
+            {
+                await Task.Run(() =>
+                {
+                    foreach (int pid in afkPids)
+                    {
+                        string e1, e2;
+                        AfkOptimizer.SetCpuRateCap(pid, enable, 8, out e1);
+                        AfkOptimizer.SetCoreAffinity(pid, enable, out e2);
+                    }
+                });
+            }
+            Log("INFO", enable
+                ? "Hard CPU cap (8%) + Core Affinity enabled for AFK Saver accounts."
+                : "Hard CPU cap + Core Affinity lifted for AFK Saver accounts.");
+        }
+
+        private void ScheduleNextAntiAfkPulses()
+        {
+            var now = DateTime.UtcNow;
+            _nextAfkPulseUtc = now.Add(AntiAfkKeeper.GetRandomizedNextDelay(_antiAfkIntervalMinutes));
+            _nextMainPulseUtc = now.Add(AntiAfkKeeper.GetRandomizedNextDelay(_antiAfkIntervalMinutes));
+        }
+
+        private void UpdateAntiAfkVisuals()
+        {
+            bool enabled = _antiAfkEnabledToggle != null && _antiAfkEnabledToggle.IsChecked == true;
+            string modeShort = _antiAfkMode == AntiAfkMode.ClickOnly ? "Click" : "Move";
+
+            if (_antiAfkModeDescText != null)
+            {
+                _antiAfkModeDescText.Text = _antiAfkMode == AntiAfkMode.ClickOnly
+                    ? "Safe viewport click only. Best for games without custom AFK detectors (never presses movement or skill keys)."
+                    : "Randomized 4-step W/S/D/A patrol, jump & subtle camera nudge to bypass strict in-game AFK systems.";
+            }
+
+            if (_antiAfkMenuBtn != null)
+            {
+                _antiAfkMenuBtn.Content = enabled ? "● Anti-AFK ▾" : "Anti-AFK ▾";
+                _antiAfkMenuBtn.Background = enabled ? StatusGreenBg : BgElevated;
+                _antiAfkMenuBtn.Foreground = enabled ? StatusGreen : TextPrimary;
+                _antiAfkMenuBtn.BorderBrush = enabled ? StatusGreen : BorderSubtle;
+            }
+
+            if (_trayAntiAfkItem != null)
+                _trayAntiAfkItem.Text = enabled ? ("Anti-AFK: ON (" + modeShort + ")") : "Anti-AFK: OFF";
+
+            if (!enabled)
+            {
+                if (_antiAfkCountdownText != null) _antiAfkCountdownText.Text = "Paused";
+                if (_statusAntiAfkSep != null) _statusAntiAfkSep.Visibility = Visibility.Collapsed;
+                if (_statusAntiAfkText != null) _statusAntiAfkText.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            TimeSpan remain = _nextAfkPulseUtc - DateTime.UtcNow;
+            if (remain < TimeSpan.Zero) remain = TimeSpan.Zero;
+            string timeText = string.Format("{0}m {1:00}s", (int)remain.TotalMinutes, remain.Seconds);
+
+            if (_antiAfkCountdownText != null)
+                _antiAfkCountdownText.Text = "Next in " + timeText;
+
+            if (_statusAntiAfkSep != null) _statusAntiAfkSep.Visibility = Visibility.Visible;
+            if (_statusAntiAfkText != null)
+            {
+                _statusAntiAfkText.Text = string.Format("Anti-AFK: {0} ({1})", modeShort, timeText);
+                _statusAntiAfkText.Visibility = Visibility.Visible;
+            }
+        }
+
+        private async Task RunAntiAfkTimerTickAsync()
+        {
+            if (_closed || _antiAfkEnabledToggle == null || _antiAfkEnabledToggle.IsChecked != true)
+                return;
+
+            UpdateAntiAfkVisuals();
+            if (_antiAfkPulsing) return;
+
+            DateTime now = DateTime.UtcNow;
+            bool dueAfk = now >= _nextAfkPulseUtc;
+            bool includeMain = _antiAfkMainToggle != null && _antiAfkMainToggle.IsChecked == true;
+            bool dueMain = includeMain && now >= _nextMainPulseUtc;
+            if (!dueAfk && !dueMain) return;
+
+            _antiAfkPulsing = true;
+            try
+            {
+                var mode = _antiAfkMode;
+                if (dueAfk)
+                {
+                    var afkTargets = _latestScan.Where(x => x.Role == InstanceRole.AfkSaver && x.WindowHandle != IntPtr.Zero).ToList();
+                    if (afkTargets.Count > 0)
+                    {
+                        var res = await Task.Run(() => AntiAfkKeeper.ExecutePulse(afkTargets, mode, respectActiveUser: true, allowMainRole: false));
+                        if (res.DeferredBecauseUserBusy)
+                        {
+                            _nextAfkPulseUtc = DateTime.UtcNow.AddSeconds(15);
+                        }
+                        else
+                        {
+                            _nextAfkPulseUtc = DateTime.UtcNow.Add(AntiAfkKeeper.GetRandomizedNextDelay(_antiAfkIntervalMinutes));
+                            if (res.PulsedCount > 0 || res.FocusFailedCount > 0)
+                                Log(res.FocusFailedCount > 0 ? "WARN" : "OK", res.Summary);
+                        }
+                    }
+                    else
+                    {
+                        _nextAfkPulseUtc = DateTime.UtcNow.Add(AntiAfkKeeper.GetRandomizedNextDelay(_antiAfkIntervalMinutes));
+                    }
+                }
+
+                if (dueMain && !_closed)
+                {
+                    var mainTargets = _latestScan.Where(x => x.Role == InstanceRole.Main && x.WindowHandle != IntPtr.Zero).ToList();
+                    if (mainTargets.Count > 0)
+                    {
+                        var res = await Task.Run(() => AntiAfkKeeper.ExecutePulse(mainTargets, mode, respectActiveUser: true, allowMainRole: true));
+                        if (res.DeferredBecauseUserBusy)
+                        {
+                            _nextMainPulseUtc = DateTime.UtcNow.AddSeconds(20);
+                        }
+                        else
+                        {
+                            _nextMainPulseUtc = DateTime.UtcNow.Add(AntiAfkKeeper.GetRandomizedNextDelay(_antiAfkIntervalMinutes));
+                            if (res.PulsedCount > 0)
+                                Log("OK", "Main idle " + res.Summary);
+                        }
+                    }
+                    else
+                    {
+                        _nextMainPulseUtc = DateTime.UtcNow.Add(AntiAfkKeeper.GetRandomizedNextDelay(_antiAfkIntervalMinutes));
+                    }
+                }
+            }
+            finally
+            {
+                _antiAfkPulsing = false;
+                UpdateAntiAfkVisuals();
+            }
+        }
+
+        private async Task RunManualAntiAfkPulseAsync()
+        {
+            if (_antiAfkPulsing) return;
+            bool includeMain = _antiAfkMainToggle != null && _antiAfkMainToggle.IsChecked == true;
+            var targets = _latestScan
+                .Where(x => x.WindowHandle != IntPtr.Zero && (includeMain || x.Role == InstanceRole.AfkSaver))
+                .ToList();
+            if (targets.Count == 0)
+                targets = _latestScan.Where(x => x.WindowHandle != IntPtr.Zero).ToList();
+
+            if (targets.Count == 0)
+            {
+                Log("WARN", "No open Roblox windows found to pulse.");
+                return;
+            }
+
+            _antiAfkPulsing = true;
+            try
+            {
+                var mode = _antiAfkMode;
+                var res = await Task.Run(() => AntiAfkKeeper.ExecutePulse(targets, mode, respectActiveUser: false, allowMainRole: true));
+                Log(res.FocusFailedCount > 0 ? "WARN" : "OK", "Test pulse: " + res.Summary);
+                if (_antiAfkEnabledToggle != null && _antiAfkEnabledToggle.IsChecked == true)
+                    ScheduleNextAntiAfkPulses();
+            }
+            finally
+            {
+                _antiAfkPulsing = false;
+                UpdateAntiAfkVisuals();
+            }
         }
 
         private void RestartAsAdmin()
@@ -1969,7 +2549,16 @@ namespace RoMulti
             });
             menu.Items.Add(_trayAutoUnlockItem);
 
+            bool antiAfkOn = _antiAfkEnabledToggle != null && _antiAfkEnabledToggle.IsChecked == true;
+            _trayAntiAfkItem = new Forms.ToolStripMenuItem(antiAfkOn ? "Anti-AFK: ON" : "Anti-AFK: OFF");
+            _trayAntiAfkItem.Click += (s, e) => Dispatcher.Invoke(() =>
+            {
+                _antiAfkEnabledToggle.IsChecked = !(_antiAfkEnabledToggle.IsChecked == true);
+            });
+            menu.Items.Add(_trayAntiAfkItem);
+
             menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add("Launch AFK (Graphics 1 · 30 FPS)", null, (s, e) => Dispatcher.Invoke(() => LaunchNewRoblox(forceLowSpec: true)));
             menu.Items.Add("Unlock All Now", null, (s, e) => Dispatcher.Invoke(async () => await UnlockAllAsync()));
             menu.Items.Add("Trim AFK RAM Now", null, (s, e) => Dispatcher.Invoke(async () => await TrimAllAfkRamAsync(isManual: true)));
             menu.Items.Add("Tile Roblox Windows", null, (s, e) => Dispatcher.Invoke(() => TileAllWindows(TileLayout.AutoGrid)));
@@ -2029,6 +2618,7 @@ namespace RoMulti
         {
             bool keepInTray = !_isExiting && (
                 _autoUnlockToggle.IsChecked == true ||
+                (_antiAfkEnabledToggle != null && _antiAfkEnabledToggle.IsChecked == true) ||
                 _instanceRoles.ContainsValue(InstanceRole.AfkSaver));
 
             if (keepInTray)
@@ -2040,8 +2630,11 @@ namespace RoMulti
 
             _closed = true;
             PersistInstanceSession();
+            RobloxGraphicsSettings.RestoreIfPendingOnExit();
             CleanupWindowsOverview();
+            if (_antiAfkTimer != null) _antiAfkTimer.Stop();
             _refreshTimer.Stop();
+            AfkOptimizer.ReleaseAllJobs();
             _engine.Dispose();
             if (_trayIcon != null)
             {
