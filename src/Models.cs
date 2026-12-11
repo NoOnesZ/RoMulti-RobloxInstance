@@ -67,7 +67,9 @@ namespace RoMulti
     public enum TileLayout
     {
         AutoGrid,
-        SideBySide
+        SideBySide,
+        MainAndAfkStrip,
+        AfkToSecondMonitor
     }
 
     public sealed class AfkApplyResult
@@ -145,10 +147,14 @@ namespace RoMulti
         }
         public string ProfileDisplay { get; set; }
         public string ProfileDetail { get; set; }
+        public string PlaceId { get; set; }
+        public bool IsDisconnected { get; set; }
+        public string DisconnectReason { get; set; }
         public string WindowTitle { get; set; }
         public IntPtr WindowHandle { get; set; }
         public List<RobloxWindowInfo> Windows { get; private set; }
         public double MemoryMB { get; set; }
+        public double CpuPercent { get; set; }
         public DateTime StartTime { get; set; }
         public SingletonState State { get; set; }
         public List<RobloxHandleInfo> Handles { get; set; }
@@ -205,6 +211,14 @@ namespace RoMulti
             MemoryMB = next.MemoryMB;
             if (memoryText != MemoryDisplay) Notify("MemoryDisplay");
 
+            string cpuText = CpuDisplay;
+            CpuPercent = next.CpuPercent;
+            if (cpuText != CpuDisplay) Notify("CpuDisplay");
+
+            PlaceId = next.PlaceId;
+            IsDisconnected = next.IsDisconnected;
+            DisconnectReason = next.DisconnectReason;
+
             if (WindowHandle != next.WindowHandle || WindowTitle != next.WindowTitle)
             {
                 WindowHandle = next.WindowHandle;
@@ -248,6 +262,11 @@ namespace RoMulti
                     return (MemoryMB / 1024.0).ToString("0.00") + " GB";
                 return MemoryMB.ToString("0") + " MB";
             }
+        }
+
+        public string CpuDisplay
+        {
+            get { return CpuPercent.ToString("0.0") + "%"; }
         }
 
         public string UptimeDisplay

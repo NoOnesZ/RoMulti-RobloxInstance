@@ -27,9 +27,18 @@ namespace RoMulti
 
         private readonly object _bufferLock = new object();
         private readonly Dictionary<ushort, string> _objectTypeCache = new Dictionary<ushort, string>();
+        private readonly Dictionary<int, CpuSample> _cpuSamples = new Dictionary<int, CpuSample>();
         private IntPtr _handleSnapshotBuffer = IntPtr.Zero;
         private int _handleSnapshotCapacity = 0;
         private bool _disposed;
+
+        private sealed class CpuSample
+        {
+            public long StartTimeUtcTicks;
+            public double TotalCpuMs;
+            public DateTime SampledUtc;
+            public double LastPercent;
+        }
 
         public void Dispose()
         {
@@ -106,6 +115,8 @@ namespace RoMulti
                         double memMb = 0;
                         try { memMb = p.WorkingSet64 / (1024.0 * 1024.0); } catch { }
 
+                        double cpuPct = ComputeCpuPercent(pid, p, startTime);
+
                         bool isLowPriority = false;
                         try
                         {
@@ -129,6 +140,7 @@ namespace RoMulti
                             Role = role,
                             IsEcoMode = isLowPriority,
                             MemoryMB = memMb,
+                            CpuPercent = cpuPct,
                             StartTime = startTime,
                             State = SingletonState.Unlocked
                         };
@@ -148,7 +160,16 @@ namespace RoMulti
             }
 
             if (result.Count == 0)
+            {
+                lock (_cpuSamples) _cpuSamples.Clear();
                 return result;
+            }
+
+            lock (_cpuSamples)
+            {
+                var deadPids = _cpuSamples.Keys.Where(pid => !procMap.ContainsKey((ulong)pid)).ToList();
+                foreach (int dead in deadPids) _cpuSamples.Remove(dead);
+            }
 
             var ordered = result.OrderBy(x => x.StartTime == DateTime.MinValue ? DateTime.MaxValue : x.StartTime)
                                 .ThenBy(x => x.ProcessId)
@@ -723,7 +744,7 @@ namespace RoMulti
                 int w = (col == cols - 1) ? (area.Right - x) : cellW;
                 int h = (row == rows - 1) ? (area.Bottom - y) : cellH;
 
-                if (NativeMethods.IsIconic(valid[i]))
+                if (NativeMethods.IsIconic(valid[i]) || NativeMethods.IsZoomed(valid[i]))
                     NativeMethods.ShowWindow(valid[i], NativeMethods.SW_RESTORE);
 
                 if (NativeMethods.MoveWindow(valid[i], x, y, w, h, true))
@@ -731,6 +752,127 @@ namespace RoMulti
             }
 
             return moved;
+        }
+
+        private double ComputeCpuPercent(int pid, Process p, DateTime startTime)
+        {
+            try
+            {
+                double totalMs = p.TotalProcessorTime.TotalMilliseconds;
+                long startTicks = startTime == DateTime.MinValue ? 0 : startTime.ToUniversalTime().Ticks;
+                DateTime now = DateTime.UtcNow;
+                lock (_cpuSamples)
+                {
+                    CpuSample prev;
+                    if (_cpuSamples.TryGetValue(pid, out prev) &&
+                        (startTicks == 0 || prev.StartTimeUtcTicks == 0 || Math.Abs(prev.StartTimeUtcTicks - startTicks) <= 20000000L))
+                    {
+                        double wallMs = (now - prev.SampledUtc).TotalMilliseconds;
+                        if (wallMs >= 250.0)
+                        {
+                            double deltaCpu = Math.Max(0.0, totalMs - prev.TotalCpuMs);
+                            double pct = (deltaCpu / (wallMs * Math.Max(1, Environment.ProcessorCount))) * 100.0;
+                            prev.TotalCpuMs = totalMs;
+                            prev.SampledUtc = now;
+                            prev.LastPercent = Math.Max(0.0, Math.Min(100.0, pct));
+                        }
+                        return prev.LastPercent;
+                    }
+
+                    _cpuSamples[pid] = new CpuSample
+                    {
+                        StartTimeUtcTicks = startTicks,
+                        TotalCpuMs = totalMs,
+                        SampledUtc = now,
+                        LastPercent = 0.0
+                    };
+                    return 0.0;
+                }
+            }
+            catch
+            {
+                return 0.0;
+            }
+        }
+
+        public static bool HasSecondaryMonitor()
+        {
+            return System.Windows.Forms.Screen.AllScreens.Length > 1;
+        }
+
+        public static int ArrangeMainAndAfkStrip(IList<IntPtr> mainHwnds, IList<IntPtr> afkHwnds)
+        {
+            var validMain = (mainHwnds ?? new List<IntPtr>()).Where(h => h != IntPtr.Zero && NativeMethods.IsWindow(h)).ToList();
+            var validAfk = (afkHwnds ?? new List<IntPtr>()).Where(h => h != IntPtr.Zero && NativeMethods.IsWindow(h)).ToList();
+            if (validMain.Count == 0 && validAfk.Count == 0) return 0;
+
+            var area = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+            var workRect = new NativeMethods.RECT { Left = area.Left, Top = area.Top, Right = area.Right, Bottom = area.Bottom };
+            NativeMethods.RECT[] mainRects;
+            NativeMethods.RECT[] afkRects;
+            WindowStageLayout.ComputeMainAndAfkStripRects(workRect, validMain.Count, validAfk.Count, out mainRects, out afkRects);
+
+            int moved = 0;
+            for (int i = 0; i < validMain.Count; i++)
+                if (MoveWindowToRect(validMain[i], mainRects[i])) moved++;
+            for (int i = 0; i < validAfk.Count; i++)
+                if (MoveWindowToRect(validAfk[i], afkRects[i])) moved++;
+            return moved;
+        }
+
+        public static int MoveAfkToSecondMonitor(IList<IntPtr> afkHwnds, out string note)
+        {
+            note = null;
+            var secondary = System.Windows.Forms.Screen.AllScreens.FirstOrDefault(s => !s.Primary);
+            if (secondary == null)
+            {
+                note = "No secondary monitor detected.";
+                return 0;
+            }
+
+            var validAfk = (afkHwnds ?? new List<IntPtr>()).Where(h => h != IntPtr.Zero && NativeMethods.IsWindow(h)).ToList();
+            if (validAfk.Count == 0)
+            {
+                note = "No visible AFK Saver windows to move.";
+                return 0;
+            }
+
+            var area = secondary.WorkingArea;
+            var workRect = new NativeMethods.RECT { Left = area.Left, Top = area.Top, Right = area.Right, Bottom = area.Bottom };
+            var rects = WindowStageLayout.ComputeGridRects(workRect, validAfk.Count);
+
+            int moved = 0;
+            for (int i = 0; i < validAfk.Count; i++)
+                if (MoveWindowToRect(validAfk[i], rects[i])) moved++;
+            return moved;
+        }
+
+        private static bool MoveWindowToRect(IntPtr hwnd, NativeMethods.RECT rect)
+        {
+            if (NativeMethods.IsIconic(hwnd) || NativeMethods.IsZoomed(hwnd))
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+            int w = Math.Max(160, rect.Right - rect.Left);
+            int h = Math.Max(120, rect.Bottom - rect.Top);
+            return NativeMethods.MoveWindow(hwnd, rect.Left, rect.Top, w, h, true);
+        }
+
+        public static bool LaunchRobloxUri(string uri, out string message)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = uri,
+                    UseShellExecute = true
+                });
+                message = "Launched Roblox target.";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                message = "Failed to launch Roblox URI: " + ex.Message;
+                return false;
+            }
         }
 
         public static string FindLatestRobloxPlayerExe()

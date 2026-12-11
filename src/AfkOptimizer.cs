@@ -1,17 +1,29 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Security;
+using Microsoft.Win32;
 
 namespace RoMulti
 {
     public static class AfkOptimizer
     {
+        private static readonly Guid HighPerformancePowerScheme = new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
         private static readonly object JobLock = new object();
         private static readonly Dictionary<int, CpuJob> AfkJobsByPid = new Dictionary<int, CpuJob>();
         private static bool _releasingJobs;
         private static Process _cpuGuard;
+        private static bool _timerBoostActive;
+        private static Guid _savedPowerScheme = Guid.Empty;
+        private static bool _powerPlanUnavailable;
+        private static volatile string _lastGpuPrefExePath;
         private static readonly Dictionary<int, AffinityChange> RestrictedAffinity = new Dictionary<int, AffinityChange>();
+
+        public static bool IsTimerBoostActive { get { return _timerBoostActive; } }
+        public static bool IsPowerPlanBoostActive { get { return _savedPowerScheme != Guid.Empty; } }
+        public static bool IsHighPerfGpuApplied { get { return !string.IsNullOrEmpty(_lastGpuPrefExePath); } }
 
         private sealed class AffinityChange
         {
@@ -28,12 +40,145 @@ namespace RoMulti
 
         public static double GetAvailableMemoryGB()
         {
+            double availGb;
+            uint loadPct;
+            GetMemoryStats(out availGb, out loadPct);
+            return availGb;
+        }
+
+        public static void GetMemoryStats(out double availableGb, out uint loadPercent)
+        {
+            availableGb = 0;
+            loadPercent = 0;
             var status = new NativeMethods.MEMORYSTATUSEX();
             status.dwLength = (uint)Marshal.SizeOf(typeof(NativeMethods.MEMORYSTATUSEX));
-            if (!NativeMethods.GlobalMemoryStatusEx(ref status))
-                return 0;
+            if (!NativeMethods.GlobalMemoryStatusEx(ref status)) return;
 
-            return status.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+            availableGb = status.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+            loadPercent = status.dwMemoryLoad;
+        }
+
+        internal static bool ShouldTrimBackgroundRam(double availableGb, uint loadPercent)
+        {
+            return availableGb < 2.0 || loadPercent >= 80;
+        }
+
+        internal static string BuildHighPerformanceGpuValue(string existing)
+        {
+            if (string.IsNullOrWhiteSpace(existing))
+                return "GpuPreference=2;";
+
+            var parts = new List<string>();
+            bool replaced = false;
+            foreach (string raw in existing.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string part = raw.Trim();
+                if (part.StartsWith("GpuPreference=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!replaced)
+                    {
+                        parts.Add("GpuPreference=2");
+                        replaced = true;
+                    }
+                }
+                else if (part.Length > 0)
+                {
+                    parts.Add(part);
+                }
+            }
+            if (!replaced) parts.Add("GpuPreference=2");
+            return string.Join(";", parts) + ";";
+        }
+
+        public static bool EnsureHighPerformanceGpuPreference(string exePath)
+        {
+            if (string.IsNullOrWhiteSpace(exePath)) return false;
+            if (string.Equals(_lastGpuPrefExePath, exePath, StringComparison.OrdinalIgnoreCase)) return true;
+
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                {
+                    if (key == null) return false;
+                    string existing = key.GetValue(exePath) as string;
+                    string desired = BuildHighPerformanceGpuValue(existing);
+                    if (!string.Equals(existing, desired, StringComparison.OrdinalIgnoreCase))
+                        key.SetValue(exePath, desired, RegistryValueKind.String);
+                    _lastGpuPrefExePath = exePath;
+                    return true;
+                }
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (SecurityException) { return false; }
+        }
+
+        public static void SetGamingBoostActive(bool enable)
+        {
+            lock (JobLock)
+            {
+                if (_releasingJobs && enable) return;
+                if (enable)
+                {
+                    if (!_timerBoostActive)
+                    {
+                        if (NativeMethods.timeBeginPeriod(1) == 0)
+                            _timerBoostActive = true;
+                    }
+                    TryEnableHighPerformancePowerPlanLocked();
+                }
+                else
+                {
+                    _powerPlanUnavailable = false;
+                    RestorePowerPlanLocked();
+                    if (_timerBoostActive)
+                    {
+                        NativeMethods.timeEndPeriod(1);
+                        _timerBoostActive = false;
+                    }
+                }
+            }
+        }
+
+        private static void TryEnableHighPerformancePowerPlanLocked()
+        {
+            if (_savedPowerScheme != Guid.Empty || _powerPlanUnavailable) return;
+            IntPtr activePtr = IntPtr.Zero;
+            try
+            {
+                if (NativeMethods.PowerGetActiveScheme(IntPtr.Zero, out activePtr) != 0 || activePtr == IntPtr.Zero)
+                    return;
+                Guid current = (Guid)Marshal.PtrToStructure(activePtr, typeof(Guid));
+                if (current == HighPerformancePowerScheme) return;
+
+                string err;
+                if (!RegisterGuardChange("W|" + current.ToString("D"), out err)) return;
+
+                Guid target = HighPerformancePowerScheme;
+                if (NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref target) == 0)
+                {
+                    _savedPowerScheme = current;
+                }
+                else
+                {
+                    _powerPlanUnavailable = true;
+                    ForgetGuardChange("W-");
+                }
+            }
+            catch { }
+            finally
+            {
+                if (activePtr != IntPtr.Zero) NativeMethods.LocalFree(activePtr);
+            }
+        }
+
+        private static void RestorePowerPlanLocked()
+        {
+            if (_savedPowerScheme == Guid.Empty) return;
+            Guid prev = _savedPowerScheme;
+            _savedPowerScheme = Guid.Empty;
+            try { NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref prev); } catch { }
+            ForgetGuardChange("W-");
         }
 
         public static bool TrimWorkingSet(int pid, out double beforeMb, out double afterMb, out string error)
@@ -397,6 +542,7 @@ namespace RoMulti
                 NativeMethods.CloseHandle(job.Handle);
             AfkJobsByPid.Clear();
             RestrictedAffinity.Clear();
+            _savedPowerScheme = Guid.Empty;
             return false;
         }
 
@@ -405,6 +551,7 @@ namespace RoMulti
             var watched = new Dictionary<string, IntPtr>();
             var affinity = new Dictionary<int, AffinityChange>();
             var boosts = new Dictionary<int, long>();
+            Guid savedPowerScheme = Guid.Empty;
             // Release the rates when the controlling RoMulti process closes or loses its pipe.
             try
             {
@@ -421,6 +568,23 @@ namespace RoMulti
                             NativeMethods.CloseHandle(removed);
                         }
                         continue;
+                    }
+
+                    if (command == "W-")
+                    {
+                        savedPowerScheme = Guid.Empty;
+                        continue;
+                    }
+                    if (command.StartsWith("W|", StringComparison.Ordinal))
+                    {
+                        Guid g;
+                        if (Guid.TryParse(command.Substring(2), out g))
+                        {
+                            savedPowerScheme = g;
+                            Console.Out.WriteLine("OK " + command);
+                            Console.Out.Flush();
+                            continue;
+                        }
                     }
 
                     if (HandleTuningCommand(command, affinity, boosts)) continue;
@@ -445,6 +609,10 @@ namespace RoMulti
             catch (System.IO.IOException) { }
             finally
             {
+                if (savedPowerScheme != Guid.Empty)
+                {
+                    try { NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref savedPowerScheme); } catch { }
+                }
                 foreach (var entry in affinity)
                     RestoreAffinity(entry.Key, entry.Value);
                 foreach (var entry in boosts)
@@ -519,7 +687,11 @@ namespace RoMulti
                             process.PriorityClass != ProcessPriorityClass.Normal) return false;
                         if (!RegisterGuardChange(string.Format("P|{0}|{1}", pid, created), out error)) return false;
 
-                        try { process.PriorityClass = ProcessPriorityClass.AboveNormal; }
+                        try
+                        {
+                            process.PriorityClass = ProcessPriorityClass.AboveNormal;
+                            EnsureMainNotThrottled(pid);
+                        }
                         catch
                         {
                             ForgetGuardChange("P-|" + pid);
@@ -538,6 +710,54 @@ namespace RoMulti
             }
         }
 
+        private static void EnsureMainNotThrottled(int pid)
+        {
+            IntPtr hProc = NativeMethods.OpenProcess(
+                NativeMethods.PROCESS_SET_INFORMATION | NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid);
+            if (hProc == IntPtr.Zero) return;
+            try
+            {
+                var power = new NativeMethods.PROCESS_POWER_THROTTLING_STATE
+                {
+                    Version = NativeMethods.PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                    ControlMask = NativeMethods.PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                    StateMask = 0u
+                };
+                NativeMethods.SetProcessInformation(
+                    hProc,
+                    NativeMethods.ProcessPowerThrottling,
+                    ref power,
+                    Marshal.SizeOf(typeof(NativeMethods.PROCESS_POWER_THROTTLING_STATE)));
+
+                var mem = new NativeMethods.MEMORY_PRIORITY_INFORMATION
+                {
+                    MemoryPriority = NativeMethods.MEMORY_PRIORITY_NORMAL
+                };
+                NativeMethods.SetProcessInformation(
+                    hProc,
+                    NativeMethods.ProcessMemoryPriority,
+                    ref mem,
+                    Marshal.SizeOf(typeof(NativeMethods.MEMORY_PRIORITY_INFORMATION)));
+            }
+            catch { }
+            finally { NativeMethods.CloseHandle(hProc); }
+        }
+
+        public static bool SetMainCoreIsolation(int pid, bool isolateFromAfk, out string error)
+        {
+            lock (JobLock)
+            {
+                if (_releasingJobs)
+                {
+                    error = "RoMulti is closing.";
+                    return false;
+                }
+                return UpdateCoreAffinity(pid, isolateFromAfk, true, out error);
+            }
+        }
+
         public static void ReleaseMainPriority(int pid, long created)
         {
             lock (JobLock)
@@ -552,15 +772,43 @@ namespace RoMulti
             {
                 using (var process = Process.GetProcessById(pid))
                 {
-                    if (process.StartTime.ToFileTimeUtc() == created &&
-                        process.PriorityClass == ProcessPriorityClass.AboveNormal)
-                        process.PriorityClass = ProcessPriorityClass.Normal;
+                    if (process.StartTime.ToFileTimeUtc() == created)
+                    {
+                        if (process.PriorityClass == ProcessPriorityClass.AboveNormal)
+                            process.PriorityClass = ProcessPriorityClass.Normal;
+                        ResetPowerThrottlingDefault(pid);
+                    }
                     return true;
                 }
             }
             catch (ArgumentException) { return true; }
             catch (InvalidOperationException) { return true; }
             catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+
+        private static void ResetPowerThrottlingDefault(int pid)
+        {
+            IntPtr hProc = NativeMethods.OpenProcess(
+                NativeMethods.PROCESS_SET_INFORMATION | NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid);
+            if (hProc == IntPtr.Zero) return;
+            try
+            {
+                var power = new NativeMethods.PROCESS_POWER_THROTTLING_STATE
+                {
+                    Version = NativeMethods.PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                    ControlMask = 0u,
+                    StateMask = 0u
+                };
+                NativeMethods.SetProcessInformation(
+                    hProc,
+                    NativeMethods.ProcessPowerThrottling,
+                    ref power,
+                    Marshal.SizeOf(typeof(NativeMethods.PROCESS_POWER_THROTTLING_STATE)));
+            }
+            catch { }
+            finally { NativeMethods.CloseHandle(hProc); }
         }
 
         private static void StopWatchingCpuJob(string name)
@@ -611,11 +859,11 @@ namespace RoMulti
                     return false;
                 }
 
-                return UpdateCoreAffinity(pid, restrictToLastCores, out error);
+                return UpdateCoreAffinity(pid, restrictToLastCores, false, out error);
             }
         }
 
-        private static bool UpdateCoreAffinity(int pid, bool restrictToLastCores, out string error)
+        private static bool UpdateCoreAffinity(int pid, bool restrict, bool isMainIsolation, out string error)
         {
             error = null;
             IntPtr hProc = NativeMethods.OpenProcess(
@@ -652,26 +900,38 @@ namespace RoMulti
                     ForgetGuardChange("A-|" + pid);
                     saved = null;
                 }
-                if (!restrictToLastCores && saved == null) return true;
+                if (!restrict && saved == null) return true;
 
                 ulong currentMask = procMask.ToUInt64();
-                ulong targetMask = ComputeAffinityMask(sysMask.ToUInt64(), restrictToLastCores);
-                if (!restrictToLastCores && saved != null)
+                ulong sysMaskVal = sysMask.ToUInt64();
+                ulong targetMask = isMainIsolation
+                    ? ComputeMainAffinityMask(sysMaskVal, restrict)
+                    : ComputeAffinityMask(sysMaskVal, restrict);
+                if (!restrict && saved != null)
                     targetMask = currentMask == saved.Applied ? saved.Original : currentMask;
 
-                if (restrictToLastCores && currentMask != targetMask)
+                if (restrict && isMainIsolation && targetMask == sysMaskVal)
+                    return false;
+
+                if (restrict && currentMask != targetMask)
                 {
-                    string command = string.Format("A|{0}|{1}|{2}|{3}", pid, created, currentMask, targetMask);
+                    ulong originalMask = saved != null ? saved.Original : currentMask;
+                    string command = string.Format("A|{0}|{1}|{2}|{3}", pid, created, originalMask, targetMask);
                     if (!RegisterGuardChange(command, out error)) return false;
                     if (!NativeMethods.SetProcessAffinityMask(hProc, new UIntPtr(targetMask)))
                     {
                         error = "SetProcessAffinityMask failed (Win32 error " + Marshal.GetLastWin32Error() + ").";
-                        ForgetGuardChange("A-|" + pid);
+                        if (saved == null) ForgetGuardChange("A-|" + pid);
+                        else
+                        {
+                            string restoreErr;
+                            RegisterGuardChange(string.Format("A|{0}|{1}|{2}|{3}", pid, saved.Created, saved.Original, saved.Applied), out restoreErr);
+                        }
                         return false;
                     }
-                    RestrictedAffinity[pid] = new AffinityChange { Created = created, Original = currentMask, Applied = targetMask };
+                    RestrictedAffinity[pid] = new AffinityChange { Created = created, Original = originalMask, Applied = targetMask };
                 }
-                else if (!restrictToLastCores)
+                else if (!restrict)
                 {
                     if (currentMask != targetMask && !NativeMethods.SetProcessAffinityMask(hProc, new UIntPtr(targetMask)))
                     {
@@ -687,6 +947,23 @@ namespace RoMulti
             {
                 NativeMethods.CloseHandle(hProc);
             }
+        }
+
+        internal static ulong ComputeMainAffinityMask(ulong systemMask, bool isolateFromAfk)
+        {
+            if (!isolateFromAfk || systemMask == 0) return systemMask;
+
+            int bitCount = 0;
+            for (int bit = 0; bit < 64; bit++)
+            {
+                if ((systemMask & (1UL << bit)) != 0) bitCount++;
+            }
+
+            // Only isolate Main away from AFK cores on 6+ thread CPUs so quad-core Main never loses cores.
+            if (bitCount < 6) return systemMask;
+            ulong afkCores = ComputeAffinityMask(systemMask, true);
+            ulong mainCores = systemMask & ~afkCores;
+            return mainCores != 0 ? mainCores : systemMask;
         }
 
         internal static ulong ComputeAffinityMask(ulong systemMask, bool restrictToLastCores)
@@ -740,9 +1017,15 @@ namespace RoMulti
                 foreach (int pid in new List<int>(RestrictedAffinity.Keys))
                 {
                     string error;
-                    UpdateCoreAffinity(pid, false, out error);
+                    UpdateCoreAffinity(pid, false, false, out error);
                 }
                 RestrictedAffinity.Clear();
+                RestorePowerPlanLocked();
+                if (_timerBoostActive)
+                {
+                    NativeMethods.timeEndPeriod(1);
+                    _timerBoostActive = false;
+                }
                 CloseCpuGuard();
             }
         }

@@ -10,3 +10,4 @@ romulti-config*.json.*
 build/
 bin/
 obj/
+docs/obsidian/.obsidian/
