@@ -145,7 +145,7 @@ namespace RoMulti
             Task.Delay(waitMs).ContinueWith(_ =>
             {
                 string error = EndTemporaryLowSpecLaunch();
-                if (error != null) reportFailure(error);
+                if (error != null && reportFailure != null) reportFailure(error);
             });
         }
 
@@ -187,27 +187,50 @@ namespace RoMulti
 
             string recovery = File.ReadAllText(backup, Encoding.UTF8);
             int separator = recovery.IndexOf('\n');
-            if (separator < 0) throw new InvalidDataException("Invalid graphics recovery file.");
+            if (separator < 0)
+            {
+                TryDeleteBackup(backup);
+                throw new InvalidDataException("Removed corrupted graphics recovery file.");
+            }
             string header = recovery.Substring(0, separator);
             int fpsCap = 30;
             int colon = header.IndexOf(':');
             if (colon >= 0)
             {
                 if (!int.TryParse(header.Substring(0, colon), out fpsCap) || fpsCap < 30 || fpsCap > 240)
-                    throw new InvalidDataException("Invalid graphics preset in recovery file.");
+                {
+                    TryDeleteBackup(backup);
+                    throw new InvalidDataException("Removed invalid graphics recovery file.");
+                }
                 header = header.Substring(colon + 1);
             }
-            if (header.Length != 64) throw new InvalidDataException("Invalid graphics recovery fingerprint.");
+            if (header.Length != 64)
+            {
+                TryDeleteBackup(backup);
+                throw new InvalidDataException("Removed corrupted graphics recovery fingerprint.");
+            }
 
             string path = GetSettingsXmlPath();
             if (!File.Exists(path))
-                throw new FileNotFoundException("Roblox graphics settings are missing.", path);
+            {
+                TryDeleteBackup(backup);
+                return;
+            }
 
             string current = File.ReadAllText(path, Encoding.UTF8);
             string original = recovery.Substring(separator + 1);
-            string restored = Fingerprint(current) == header
-                ? original
-                : RestorePresetProperties(current, original, fpsCap);
+            string restored;
+            try
+            {
+                restored = Fingerprint(current) == header
+                    ? original
+                    : RestorePresetProperties(current, original, fpsCap);
+            }
+            catch (XmlException)
+            {
+                TryDeleteBackup(backup);
+                throw new InvalidDataException("Removed unreadable graphics recovery XML.");
+            }
             if (!string.Equals(current, restored, StringComparison.Ordinal))
             {
                 if (!string.Equals(File.ReadAllText(path, Encoding.UTF8), current, StringComparison.Ordinal))
@@ -216,6 +239,11 @@ namespace RoMulti
             }
 
             File.Delete(backup);
+        }
+
+        private static void TryDeleteBackup(string backup)
+        {
+            try { if (File.Exists(backup)) File.Delete(backup); } catch { }
         }
 
         private static string Fingerprint(string content)

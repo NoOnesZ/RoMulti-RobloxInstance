@@ -178,7 +178,8 @@ namespace RoMulti
                     error = "Priority update failed: " + ex.Message;
                 }
 
-                if (!ecoOk || !memOk || !prioOk)
+                bool ecoSupportedOrOk = ecoOk || ecoErr == 87 || ecoErr == 50; // ERROR_INVALID_PARAMETER / ERROR_NOT_SUPPORTED on older OS/VM
+                if (!ecoSupportedOrOk || !memOk || !prioOk)
                 {
                     error = error ?? string.Format("Efficiency settings incomplete (EcoQoS error {0}, memory priority error {1}).", ecoErr, memErr);
                     return false;
@@ -281,10 +282,14 @@ namespace RoMulti
 
                         if (enable && !WatchCpuJob(name, out error)) return false;
                         bool ok = SetJobCpuRate(job, enable, capPercent, out error);
-                        if (enable)
+                        if (enable && ok)
                         {
                             AfkJobsByPid[pid] = new CpuJob { Name = name, Handle = job };
                             keepHandle = true;
+                        }
+                        else if (enable)
+                        {
+                            StopWatchingCpuJob(name);
                         }
                         else if (ok)
                         {
@@ -338,6 +343,7 @@ namespace RoMulti
         private static bool RegisterGuardChange(string command, out string error)
         {
             error = null;
+            bool startedFresh = false;
             try
             {
                 if (_cpuGuard == null || _cpuGuard.HasExited)
@@ -352,20 +358,45 @@ namespace RoMulti
                         RedirectStandardInput = true,
                         RedirectStandardOutput = true
                     });
+                    startedFresh = true;
                 }
 
                 _cpuGuard.StandardInput.WriteLine(command);
                 _cpuGuard.StandardInput.Flush();
                 var reply = _cpuGuard.StandardOutput.ReadLineAsync();
-                if (reply.Wait(2000) && reply.Result == "OK " + command) return true;
-                error = "Could not start CPU cap cleanup monitoring.";
+                int timeoutMs = startedFresh ? 5000 : 2500;
+                if (!reply.Wait(timeoutMs))
+                {
+                    error = "CPU cap cleanup monitor timed out.";
+                }
+                else if (reply.Result == "OK " + command)
+                {
+                    return true;
+                }
+                else if (reply.Result == "ERR")
+                {
+                    // Guard process is healthy and pipe stays in sync; do not kill guard
+                    // or revert other instances' active caps, affinity, or boosts.
+                    error = "CPU cap cleanup monitor rejected registration.";
+                    return false;
+                }
+                else
+                {
+                    error = "CPU cap cleanup monitor closed unexpectedly.";
+                }
             }
             catch (Exception ex)
             {
                 error = "CPU cap cleanup monitoring failed: " + ex.Message;
             }
 
+            // Pipe is broken or desynced: close guard (which reverts its tracked state)
+            // and clear local tracking so subsequent profile passes stay consistent.
             CloseCpuGuard();
+            foreach (var job in AfkJobsByPid.Values)
+                NativeMethods.CloseHandle(job.Handle);
+            AfkJobsByPid.Clear();
+            RestrictedAffinity.Clear();
             return false;
         }
 
@@ -397,6 +428,7 @@ namespace RoMulti
                     if (!command.StartsWith(@"Local\RoMulti.CpuCap.", StringComparison.Ordinal) || command.Length > 100)
                     {
                         Console.Out.WriteLine("ERR");
+                        Console.Out.Flush();
                         continue;
                     }
 
@@ -555,7 +587,10 @@ namespace RoMulti
             try
             {
                 _cpuGuard.StandardInput.Close();
-                _cpuGuard.WaitForExit(2500);
+                if (!_cpuGuard.WaitForExit(2500))
+                {
+                    try { if (!_cpuGuard.HasExited) _cpuGuard.Kill(); } catch { }
+                }
             }
             catch (System.IO.IOException) { }
             catch (InvalidOperationException) { }

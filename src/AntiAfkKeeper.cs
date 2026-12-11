@@ -301,11 +301,16 @@ namespace RoMulti
                 NativeMethods.ShowWindowAsync(target, NativeMethods.SW_RESTORE) &&
                 WaitForActivation(target, previous, 220)) return true;
 
-            // Keep the request subject to the foreground rules enforced by Windows.
             if (NativeMethods.GetForegroundWindow() != previous) return false;
+            NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY);
             bool requested = NativeMethods.SetForegroundWindow(target);
-            return requested ? WaitForActivation(target, previous, 350)
-                : NativeMethods.GetForegroundWindow() == target;
+            if (requested && WaitForActivation(target, previous, 260)) return true;
+            if (NativeMethods.GetForegroundWindow() == target) return true;
+            if (NativeMethods.GetForegroundWindow() != previous) return false;
+
+            // Background foreground-lock handoff: briefly attach to foreground thread without sending fake keys.
+            TryActivateViaThreadAttach(target, previous);
+            return WaitForActivation(target, previous, 260);
         }
 
         private static bool RestoreBorrowedFocus(IntPtr borrowed, int borrowedPid, IntPtr original,
@@ -317,6 +322,15 @@ namespace RoMulti
                 return !OwnsForeground(borrowed, borrowedPid);
 
             if (!OwnsForeground(borrowed, borrowedPid)) return true;
+
+            // First try direct explicit activation back to the original window.
+            NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY);
+            if (NativeMethods.SetForegroundWindow(original) && WaitForActivation(original, borrowed, 220))
+                return true;
+
+            if (!OwnsForeground(borrowed, borrowedPid)) return true;
+            TryActivateViaThreadAttach(original, borrowed);
+            if (WaitForActivation(original, borrowed, 220)) return true;
 
             // Post activation to the original window instead of waiting for another GUI thread.
             if (NativeMethods.ShowWindowAsync(original, NativeMethods.SW_SHOW) &&
@@ -334,6 +348,39 @@ namespace RoMulti
                 NativeMethods.ShowWindowAsync(borrowed, NativeMethods.SW_SHOWNOACTIVATE);
 
             return returned;
+        }
+
+        private static void TryActivateViaThreadAttach(IntPtr target, IntPtr expectedForeground)
+        {
+            NativeMethods.MSG msg;
+            NativeMethods.PeekMessage(out msg, IntPtr.Zero, 0, 0, NativeMethods.PM_NOREMOVE);
+
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            if (fg != expectedForeground) return;
+
+            uint fgPid;
+            uint targetPid;
+            uint fgTid = fg != IntPtr.Zero ? NativeMethods.GetWindowThreadProcessId(fg, out fgPid) : 0;
+            uint targetTid = NativeMethods.GetWindowThreadProcessId(target, out targetPid);
+            uint curTid = NativeMethods.GetCurrentThreadId();
+
+            bool attachedFg = false;
+            bool attachedTarget = false;
+            try
+            {
+                if (fgTid != 0 && fgTid != curTid)
+                    attachedFg = NativeMethods.AttachThreadInput(curTid, fgTid, true);
+                if (targetTid != 0 && targetTid != curTid && targetTid != fgTid)
+                    attachedTarget = NativeMethods.AttachThreadInput(curTid, targetTid, true);
+
+                NativeMethods.BringWindowToTop(target);
+                NativeMethods.SetForegroundWindow(target);
+            }
+            finally
+            {
+                if (attachedTarget) NativeMethods.AttachThreadInput(curTid, targetTid, false);
+                if (attachedFg) NativeMethods.AttachThreadInput(curTid, fgTid, false);
+            }
         }
 
         private static bool WaitForActivation(IntPtr target, IntPtr previous, int timeoutMs)

@@ -592,7 +592,7 @@ namespace RoMulti
             _antiAfkMainToggle = CreateModernSwitch(
                 "Also keep Main awake (when idle >2m)",
                 ReadBoolSetting("AntiAfkIncludeMain", false),
-                "Only pulses your Main account if you haven't touched mouse/keyboard for 2+ minutes");
+                "Also pulse your Main account when the desktop has been idle for 2+ minutes");
             _antiAfkMainToggle.Margin = new Thickness(2, 0, 2, 12);
             _antiAfkMainToggle.Checked += (s, e) =>
             {
@@ -1818,7 +1818,12 @@ namespace RoMulti
             else _antiAfkOverrides[inst.ProcessId] = mode;
 
             CancelAntiAfkPulse();
-            ScheduleNextAntiAfkPulses();
+            if (inst.Role == InstanceRole.Main && mode != InstanceAntiAfkMode.Default && mode != InstanceAntiAfkMode.Off &&
+                _nextMainPulseUtc <= DateTime.UtcNow)
+            {
+                _nextMainPulseUtc = DateTime.UtcNow.Add(AntiAfkKeeper.GetRandomizedNextDelay(_antiAfkIntervalMinutes));
+            }
+            UpdateAntiAfkVisuals();
             PersistInstanceSession();
             AwaitUi(RefreshAsync(allowAutoActions: false));
         }
@@ -2002,6 +2007,7 @@ namespace RoMulti
                     foreach (var window in target.Windows)
                     {
                         _sizedAfkWindows.Remove(window.Handle);
+                        _resizeRetryAfter.Remove(window.Handle);
                         _autoMinimizedAfkWindows.Remove(window.Handle);
                     }
                 }
@@ -2020,6 +2026,10 @@ namespace RoMulti
 
                 if (newRole == InstanceRole.Main)
                 {
+                    string presetErr = await Task.Run(() => RobloxGraphicsSettings.RestorePendingPreset());
+                    if (_closed) return;
+                    if (presetErr != null) Log("WARN", presetErr);
+
                     IntPtr targetHwnd = target.WindowHandle != IntPtr.Zero
                         ? target.WindowHandle
                         : target.Windows.Select(w => w.Handle).FirstOrDefault(h => h != IntPtr.Zero);
@@ -2117,7 +2127,7 @@ namespace RoMulti
         {
             await RefreshAsync(allowAutoActions: false, forceHandleScan: true);
             bool includeMutex = _includeMutexToggle.IsChecked == true;
-            var targets = _instances.Where(x => x.State == SingletonState.Locked || x.SingletonHandleCount > 0).ToList();
+            var targets = _latestScan.Where(x => x.State == SingletonState.Locked || x.SingletonHandleCount > 0).ToList();
 
             if (targets.Count == 0)
             {
@@ -2239,7 +2249,8 @@ namespace RoMulti
         private void TileAllWindows(TileLayout layout)
         {
             ReleaseDockedStage(restoreBounds: false);
-            var hwnds = _instances.Where(x => x.WindowHandle != IntPtr.Zero).Select(x => x.WindowHandle).ToList();
+            var source = _latestScan.Count > 0 ? (IEnumerable<RobloxInstanceInfo>)_latestScan : _instances;
+            var hwnds = source.Where(x => x.WindowHandle != IntPtr.Zero).Select(x => x.WindowHandle).ToList();
             if (hwnds.Count == 0)
             {
                 Log("WARN", "No visible Roblox windows found to arrange.");
@@ -2404,6 +2415,7 @@ namespace RoMulti
             {
                 _updateGate.Release();
             }
+            if (!_closed) await RefreshAsync(allowAutoActions: false);
         }
 
         private void ScheduleNextAntiAfkPulses()
@@ -2444,7 +2456,15 @@ namespace RoMulti
                 return;
             }
 
-            TimeSpan remain = _nextAfkPulseUtc - DateTime.UtcNow;
+            bool hasEligibleAfk = _latestScan.Any(x => x.Role == InstanceRole.AfkSaver && IsAntiAfkEligible(x));
+            bool hasEligibleMain = _latestScan.Any(x => x.Role == InstanceRole.Main && IsAntiAfkEligible(x));
+            DateTime nextPulse = !hasEligibleAfk && hasEligibleMain
+                ? _nextMainPulseUtc
+                : hasEligibleMain && _nextMainPulseUtc < _nextAfkPulseUtc
+                    ? _nextMainPulseUtc
+                    : _nextAfkPulseUtc;
+
+            TimeSpan remain = nextPulse - DateTime.UtcNow;
             if (remain < TimeSpan.Zero) remain = TimeSpan.Zero;
             string timeText = string.Format("{0}m {1:00}s", (int)remain.TotalMinutes, remain.Seconds);
 
