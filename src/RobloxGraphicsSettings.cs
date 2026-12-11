@@ -34,10 +34,17 @@ namespace RoMulti
 
         public static string ApplyLowSpecPresetXml(string xml, int fpsCap)
         {
+            return ApplySmoothMainPresetXml(xml, 1, fpsCap);
+        }
+
+        public static string ApplySmoothMainPresetXml(string xml, int graphicsLevel, int fpsCap)
+        {
             if (string.IsNullOrEmpty(xml)) return xml;
             XmlDocument document = ParseSettings(xml);
             XmlNode properties = GetProperties(document);
-            string[] values = { Math.Max(30, Math.Min(240, fpsCap)).ToString(), "1", "1", "true" };
+            string gfx = Math.Max(1, Math.Min(10, graphicsLevel)).ToString();
+            string fps = Math.Max(30, Math.Min(240, fpsCap)).ToString();
+            string[] values = { fps, gfx, gfx, "true" };
             for (int i = 0; i < PresetNames.Length; i++)
             {
                 XmlElement property = GetProperty(properties, PresetNames[i]);
@@ -50,6 +57,40 @@ namespace RoMulti
                 property.InnerText = values[i];
             }
             return document.OuterXml;
+        }
+
+        public static bool ApplyMainSmoothSettings(int graphicsLevel, int fpsCap, out string note)
+        {
+            note = null;
+            lock (SwapLock)
+            {
+                if (_activeLowSpecLaunches > 0)
+                {
+                    note = "Skipped Low-End Main preset while a temporary AFK low-spec launch is still active.";
+                    return false;
+                }
+                try
+                {
+                    string path = GetSettingsXmlPath();
+                    if (!File.Exists(path))
+                    {
+                        note = "Roblox graphics settings do not exist yet.";
+                        return false;
+                    }
+
+                    RestorePendingLocked();
+                    string current = File.ReadAllText(path, Encoding.UTF8);
+                    string updated = ApplySmoothMainPresetXml(current, graphicsLevel, fpsCap);
+                    if (!string.Equals(current, updated, StringComparison.Ordinal))
+                        WriteAtomically(path, updated);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    note = "Could not apply Low-End Main preset: " + ex.Message;
+                    return false;
+                }
+            }
         }
 
         internal static string RestorePresetProperties(string current, string original, int fpsCap)

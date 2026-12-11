@@ -214,6 +214,101 @@ namespace RoMulti
             };
         }
 
+        public static NativeMethods.RECT Compute720pMainRect(NativeMethods.RECT workArea)
+        {
+            int waW = Math.Max(1, workArea.Right - workArea.Left);
+            int waH = Math.Max(1, workArea.Bottom - workArea.Top);
+            int w = Math.Min(1280, waW);
+            int h = Math.Min(720, waH);
+            int left = workArea.Left + (waW - w) / 2;
+            int top = workArea.Top + (waH - h) / 2;
+            return new NativeMethods.RECT
+            {
+                Left = left,
+                Top = top,
+                Right = left + w,
+                Bottom = top + h
+            };
+        }
+
+        public static void ComputeMainAndAfkStripRects(
+            NativeMethods.RECT workArea,
+            int mainCount,
+            int afkCount,
+            out NativeMethods.RECT[] mainRects,
+            out NativeMethods.RECT[] afkRects)
+        {
+            int waW = Math.Max(1, workArea.Right - workArea.Left);
+            int waH = Math.Max(1, workArea.Bottom - workArea.Top);
+            mainRects = new NativeMethods.RECT[Math.Max(0, mainCount)];
+            afkRects = new NativeMethods.RECT[Math.Max(0, afkCount)];
+
+            if (mainCount <= 0 && afkCount <= 0) return;
+
+            if (afkCount <= 0)
+            {
+                int slotW = waW / mainCount;
+                for (int i = 0; i < mainCount; i++)
+                {
+                    int x = workArea.Left + i * slotW;
+                    int r = (i == mainCount - 1) ? workArea.Right : (x + slotW);
+                    mainRects[i] = new NativeMethods.RECT { Left = x, Top = workArea.Top, Right = r, Bottom = workArea.Bottom };
+                }
+                return;
+            }
+
+            if (mainCount <= 0)
+            {
+                afkRects = ComputeGridRects(workArea, afkCount);
+                return;
+            }
+
+            // Main occupies clean 74% on the left; AFK accounts stack neatly in the 26% right strip.
+            int mainAreaW = Math.Max(640, (int)Math.Round(waW * 0.74));
+            if (waW - mainAreaW < 260) mainAreaW = Math.Max(1, waW - Math.Min(260, waW / 3));
+
+            int mainW = mainAreaW / mainCount;
+            for (int i = 0; i < mainCount; i++)
+            {
+                int x = workArea.Left + i * mainW;
+                int r = (i == mainCount - 1) ? (workArea.Left + mainAreaW) : (x + mainW);
+                mainRects[i] = new NativeMethods.RECT { Left = x, Top = workArea.Top, Right = r, Bottom = workArea.Bottom };
+            }
+
+            int stripLeft = workArea.Left + mainAreaW;
+            int stripH = waH / afkCount;
+            for (int i = 0; i < afkCount; i++)
+            {
+                int y = workArea.Top + i * stripH;
+                int b = (i == afkCount - 1) ? workArea.Bottom : (y + stripH);
+                afkRects[i] = new NativeMethods.RECT { Left = stripLeft, Top = y, Right = workArea.Right, Bottom = b };
+            }
+        }
+
+        public static NativeMethods.RECT[] ComputeGridRects(NativeMethods.RECT workArea, int count)
+        {
+            if (count <= 0) return new NativeMethods.RECT[0];
+            int cols = (int)Math.Ceiling(Math.Sqrt(count));
+            int rows = (int)Math.Ceiling((double)count / cols);
+            int waW = Math.Max(1, workArea.Right - workArea.Left);
+            int waH = Math.Max(1, workArea.Bottom - workArea.Top);
+            int cellW = waW / Math.Max(1, cols);
+            int cellH = waH / Math.Max(1, rows);
+
+            var rects = new NativeMethods.RECT[count];
+            for (int i = 0; i < count; i++)
+            {
+                int col = i % cols;
+                int row = i / cols;
+                int x = workArea.Left + col * cellW;
+                int y = workArea.Top + row * cellH;
+                int r = (col == cols - 1) ? workArea.Right : (x + cellW);
+                int b = (row == rows - 1) ? workArea.Bottom : (y + cellH);
+                rects[i] = new NativeMethods.RECT { Left = x, Top = y, Right = r, Bottom = b };
+            }
+            return rects;
+        }
+
         private static int ClampInset(int value)
         {
             if (value < 0) return 0;

@@ -14,9 +14,22 @@ namespace RoMulti
 {
     public sealed partial class MainWindow
     {
+        private static readonly Geometry MutedSpeakerGeometry = CreateFrozenGeometry(
+            "M 2,6 L 5,6 L 9,2.5 L 9,13.5 L 5,10 L 2,10 Z M 11.5,5.5 L 15,10.5 M 15,5.5 L 11.5,10.5");
+        private static readonly Geometry UnmutedSpeakerGeometry = CreateFrozenGeometry(
+            "M 2,6 L 5,6 L 9,2.5 L 9,13.5 L 5,10 L 2,10 Z M 11.5,5.5 C 13,6.8 13,9.2 11.5,10.5 M 13.5,3.5 C 16,6 16,10 13.5,12.5");
+
+        private static Geometry CreateFrozenGeometry(string pathData)
+        {
+            var g = Geometry.Parse(pathData);
+            if (g.CanFreeze) g.Freeze();
+            return g;
+        }
+
         private const string AfkWindowSizeSetting = "AfkWindowSize";
         private AfkWindowSize _afkWindowSize = ReadAfkWindowSize();
-        private bool _mainRestoreFullscreen = string.Equals(ReadStringSetting("MainWindowRestoreMode", "Normal"), "Fullscreen", StringComparison.OrdinalIgnoreCase);
+        private string _mainRestoreMode = NormalizeMainRestoreMode(ReadStringSetting("MainWindowRestoreMode", "Normal"));
+        private bool _dwmPausedForGaming;
         private readonly Dictionary<IntPtr, int> _sizedAfkWindows = new Dictionary<IntPtr, int>();
         private readonly Dictionary<IntPtr, DateTime> _resizeRetryAfter = new Dictionary<IntPtr, DateTime>();
         private readonly Dictionary<IntPtr, SavedWindowState> _preAfkWindowStates = new Dictionary<IntPtr, SavedWindowState>();
@@ -74,6 +87,9 @@ namespace RoMulti
             public InstanceRole Role;
             public bool IsMinimized;
             public bool IsCloaked;
+            public bool IsAudioMuted;
+            public bool IsDisconnected;
+            public string DisconnectReason;
             public Border Card;
             public TextBlock NameText;
             public Border RoleBadge;
@@ -81,6 +97,8 @@ namespace RoMulti
             public Border ThumbHost;
             public TextBlock ThumbPlaceholder;
             public TextBlock MetaText;
+            public Button MuteButton;
+            public System.Windows.Shapes.Path MuteIcon;
             public Button PopOutButton;
             public Button CloseButton;
             public IntPtr Thumbnail;
@@ -179,6 +197,7 @@ namespace RoMulti
                         !_autoMinimizedAfkWindows.Contains(window.Handle))
                     {
                         bool minimized = await Task.Run(() => AfkOptimizer.MinimizeWindowNoActivate(inst.ProcessId, window.Handle));
+                        if (_closed || size != _afkWindowSize) return;
                         if (minimized)
                         {
                             _autoMinimizedAfkWindows.Add(window.Handle);
@@ -584,12 +603,15 @@ namespace RoMulti
                     tile.Role = instance.Role;
                     tile.IsMinimized = window.IsMinimized;
                     tile.IsCloaked = window.IsCloaked;
+                    tile.IsAudioMuted = instance.IsAudioMuted;
+                    tile.IsDisconnected = instance.IsDisconnected;
+                    tile.DisconnectReason = instance.DisconnectReason;
                     tile.Label = instance.Windows.Count == 1
                         ? instance.Label
                         : instance.Label + " · #" + windowIndex;
 
                     tile.NameText.Text = tile.Label;
-                    tile.MetaText.Text = string.Format("{0} · {1}", window.DisplaySize, instance.MemoryDisplay);
+                    tile.MetaText.Text = string.Format("{0} · {1} · {2:0}%", window.DisplaySize, instance.MemoryDisplay, instance.CpuPercent);
 
                     UpdateTileVisualState(tile);
                     EnsureTileThumbnail(tile);
@@ -696,6 +718,28 @@ namespace RoMulti
 
             var cardActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
+            tile.MuteIcon = new System.Windows.Shapes.Path
+            {
+                Width = 11,
+                Height = 11,
+                Stretch = Stretch.Uniform,
+                StrokeThickness = 1.5,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round,
+                Fill = Brushes.Transparent
+            };
+            tile.MuteButton = CreateCompactButton("", BgCanvas, TextSecondary, BorderSubtle);
+            tile.MuteButton.Content = tile.MuteIcon;
+            tile.MuteButton.Padding = new Thickness(5, 2, 5, 2);
+            tile.MuteButton.Margin = new Thickness(0, 0, 4, 0);
+            tile.MuteButton.Click += (s, e) =>
+            {
+                e.Handled = true;
+                AwaitUi(ToggleAudioMuteForPidAsync(tile.ProcessId, tile.Label));
+            };
+            cardActions.Children.Add(tile.MuteButton);
+
             tile.PopOutButton = CreateCompactButton("↗", BgCanvas, TextSecondary, BorderSubtle);
             tile.PopOutButton.Padding = new Thickness(6, 1, 6, 1);
             tile.PopOutButton.Margin = new Thickness(0, 0, 4, 0);
@@ -747,10 +791,31 @@ namespace RoMulti
             bool isControlling = isSelected && NativeMethods.GetForegroundWindow() == tile.Handle;
 
             tile.Card.Background = isSelected ? AccentBlueBg : BgElevated;
-            tile.Card.BorderBrush = isControlling ? StatusGreen : (isSelected ? AccentBlue : BorderSubtle);
-            tile.Card.BorderThickness = isSelected ? new Thickness(1.5) : new Thickness(1);
+            tile.Card.BorderBrush = tile.IsDisconnected && !isControlling
+                ? StatusRed
+                : isControlling ? StatusGreen : (isSelected ? AccentBlue : BorderSubtle);
+            tile.Card.BorderThickness = (isSelected || tile.IsDisconnected) ? new Thickness(1.5) : new Thickness(1);
+            tile.Card.ToolTip = tile.IsDisconnected && !string.IsNullOrEmpty(tile.DisconnectReason)
+                ? ("Disconnected: " + tile.DisconnectReason + " — Click to dock & check")
+                : "Click to dock & control this Roblox window live in the stage";
 
-            if (isControlling)
+            if (tile.MuteButton != null && tile.MuteIcon != null)
+            {
+                tile.MuteIcon.Data = tile.IsAudioMuted ? MutedSpeakerGeometry : UnmutedSpeakerGeometry;
+                tile.MuteIcon.Stroke = tile.IsAudioMuted ? StatusAmber : StatusGreen;
+                tile.MuteButton.BorderBrush = tile.IsAudioMuted ? StatusAmber : BorderSubtle;
+                tile.MuteButton.Background = tile.IsAudioMuted ? StatusAmberBg : BgCanvas;
+                tile.MuteButton.ToolTip = tile.IsAudioMuted ? "Audio Muted — Click to Unmute" : "Audio ON — Click to Mute";
+            }
+
+            if (tile.IsDisconnected && !isControlling)
+            {
+                tile.RoleBadgeText.Text = "DC";
+                tile.RoleBadgeText.Foreground = StatusRed;
+                tile.RoleBadge.Background = StatusRedBg;
+                tile.RoleBadge.BorderBrush = StatusRed;
+            }
+            else if (isControlling)
             {
                 tile.RoleBadgeText.Text = "LIVE";
                 tile.RoleBadgeText.Foreground = StatusGreen;
@@ -789,8 +854,15 @@ namespace RoMulti
                 tile.ThumbPlaceholder.Text = "On another desktop\nClick to focus";
                 tile.ThumbPlaceholder.Visibility = Visibility.Visible;
             }
+            else if (_dwmPausedForGaming)
+            {
+                tile.ThumbPlaceholder.Text = "Preview paused\n(Performance Mode)";
+                tile.ThumbPlaceholder.Visibility = Visibility.Visible;
+            }
             else
             {
+                if (tile.Thumbnail == IntPtr.Zero)
+                    tile.ThumbPlaceholder.Text = "Loading preview...";
                 tile.ThumbPlaceholder.Visibility = tile.Thumbnail != IntPtr.Zero ? Visibility.Collapsed : Visibility.Visible;
             }
         }
@@ -849,6 +921,7 @@ namespace RoMulti
             _dockedHwnd = hwnd;
             _dockedPid = tile.ProcessId;
             _selectedPid = tile.ProcessId;
+            SyncGamingDwmPauseState();
 
             RegisterStageBackdropThumbnail(hwnd);
             SyncDockedWindowToStage(activate: true, asyncMove: false);
@@ -877,6 +950,13 @@ namespace RoMulti
             SyncDockedWindowToStage(activate: true, asyncMove: false);
             UpdateStageToolbarState();
             RefreshAllTileVisualStates();
+        }
+
+        private static string NormalizeMainRestoreMode(string mode)
+        {
+            if (string.Equals(mode, "Fullscreen", StringComparison.OrdinalIgnoreCase)) return "Fullscreen";
+            if (string.Equals(mode, "720p", StringComparison.OrdinalIgnoreCase)) return "720p";
+            return "Normal";
         }
 
         private UIElement BuildMainRestoreModeBar()
@@ -908,43 +988,37 @@ namespace RoMulti
             };
 
             var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            var normalBtn = CreateSegmentOption("Normal", "MainRestoreModeGroup", !_mainRestoreFullscreen);
-            normalBtn.MinWidth = 0;
-            normalBtn.MinHeight = 25;
-            normalBtn.FontSize = 11.5;
-            normalBtn.Padding = new Thickness(6, 2, 6, 2);
-            normalBtn.ToolTip = "Restore Roblox as a normal resizable window (Screen Biasa)";
-            normalBtn.Checked += (s, e) =>
+            string[] modes = { "Normal", "720p", "Fullscreen" };
+            string[] tips =
             {
-                if (!_mainRestoreFullscreen) return;
-                _mainRestoreFullscreen = false;
-                SaveStringSetting("MainWindowRestoreMode", "Normal");
-                UpdatePopOutButtonTooltip();
-                Log("INFO", "Main / Pop Out mode set to Normal window.");
+                "Restore Roblox as a normal resizable window (Screen Biasa)",
+                "Restore Roblox at crisp 1280×720 windowed (cuts GPU load >50% vs 1080p for low-end PCs)",
+                "Restore Roblox maximized to fill the whole screen (Fullscreen)"
             };
-            Grid.SetColumn(normalBtn, 0);
-            grid.Children.Add(normalBtn);
+            for (int i = 0; i < modes.Length; i++)
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            var fullBtn = CreateSegmentOption("Fullscreen", "MainRestoreModeGroup", _mainRestoreFullscreen);
-            fullBtn.MinWidth = 0;
-            fullBtn.MinHeight = 25;
-            fullBtn.FontSize = 11.5;
-            fullBtn.Padding = new Thickness(6, 2, 6, 2);
-            fullBtn.Margin = new Thickness(2, 0, 0, 0);
-            fullBtn.ToolTip = "Restore Roblox maximized to fill the whole screen (Fullscreen)";
-            fullBtn.Checked += (s, e) =>
+            for (int i = 0; i < modes.Length; i++)
             {
-                if (_mainRestoreFullscreen) return;
-                _mainRestoreFullscreen = true;
-                SaveStringSetting("MainWindowRestoreMode", "Fullscreen");
-                UpdatePopOutButtonTooltip();
-                Log("INFO", "Main / Pop Out mode set to Fullscreen.");
-            };
-            Grid.SetColumn(fullBtn, 1);
-            grid.Children.Add(fullBtn);
+                string mode = modes[i];
+                var btn = CreateSegmentOption(mode, "MainRestoreModeGroup", _mainRestoreMode == mode);
+                btn.MinWidth = 0;
+                btn.MinHeight = 25;
+                btn.FontSize = 11;
+                btn.Padding = new Thickness(4, 2, 4, 2);
+                btn.Margin = i > 0 ? new Thickness(2, 0, 0, 0) : new Thickness(0);
+                btn.ToolTip = tips[i];
+                btn.Checked += (s, e) =>
+                {
+                    if (_mainRestoreMode == mode) return;
+                    _mainRestoreMode = mode;
+                    SaveStringSetting("MainWindowRestoreMode", mode);
+                    UpdatePopOutButtonTooltip();
+                    Log("INFO", "Main / Pop Out mode set to " + mode + ".");
+                };
+                Grid.SetColumn(btn, i);
+                grid.Children.Add(btn);
+            }
 
             pill.Child = grid;
             stack.Children.Add(pill);
@@ -956,9 +1030,11 @@ namespace RoMulti
         {
             if (_stagePopOutBtn != null)
             {
-                _stagePopOutBtn.ToolTip = _mainRestoreFullscreen
+                _stagePopOutBtn.ToolTip = _mainRestoreMode == "Fullscreen"
                     ? "Undock and expand this Roblox window to Fullscreen"
-                    : "Undock and restore this Roblox window to Normal screen size";
+                    : _mainRestoreMode == "720p"
+                        ? "Undock and resize this Roblox window to 1280×720 (Low-End Smooth)"
+                        : "Undock and restore this Roblox window to Normal screen size";
             }
         }
 
@@ -1004,7 +1080,7 @@ namespace RoMulti
             if (NativeMethods.IsIconic(hwnd))
                 NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
 
-            if (_mainRestoreFullscreen)
+            if (_mainRestoreMode == "Fullscreen")
             {
                 NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MAXIMIZE);
             }
@@ -1022,10 +1098,18 @@ namespace RoMulti
                     Bottom = area.Bottom
                 };
 
-                SavedWindowState saved;
-                bool hasSaved = _preAfkWindowStates.TryGetValue(hwnd, out saved) && !saved.WasMaximized;
-                NativeMethods.RECT savedBounds = hasSaved ? saved.Bounds : new NativeMethods.RECT();
-                var target = WindowStageLayout.ComputeNormalMainRect(workRect, hasSaved, savedBounds);
+                NativeMethods.RECT target;
+                if (_mainRestoreMode == "720p")
+                {
+                    target = WindowStageLayout.Compute720pMainRect(workRect);
+                }
+                else
+                {
+                    SavedWindowState saved;
+                    bool hasSaved = _preAfkWindowStates.TryGetValue(hwnd, out saved) && !saved.WasMaximized;
+                    NativeMethods.RECT savedBounds = hasSaved ? saved.Bounds : new NativeMethods.RECT();
+                    target = WindowStageLayout.ComputeNormalMainRect(workRect, hasSaved, savedBounds);
+                }
 
                 NativeMethods.SetWindowPos(
                     hwnd,
@@ -1105,8 +1189,26 @@ namespace RoMulti
             }
 
             if (_stageHintText != null) _stageHintText.Visibility = Visibility.Collapsed;
+            SyncGamingDwmPauseState();
             UpdateStageToolbarState();
             RefreshAllTileVisualStates();
+        }
+
+        private void MarkAfkWindowsManuallyArranged(IEnumerable<RobloxInstanceInfo> instances)
+        {
+            if (instances == null) return;
+            foreach (var inst in instances)
+            {
+                if (inst == null || inst.Role != InstanceRole.AfkSaver) continue;
+                foreach (var w in inst.Windows)
+                {
+                    if (w.Handle != IntPtr.Zero)
+                    {
+                        _sizedAfkWindows[w.Handle] = inst.ProcessId;
+                        _autoMinimizedAfkWindows.Add(w.Handle);
+                    }
+                }
+            }
         }
 
         private void RestoreAllMinimizedBehindHost()
@@ -1243,8 +1345,38 @@ namespace RoMulti
             QueueThumbnailPositionRefresh();
         }
 
+        private bool IsForegroundMainRoblox()
+        {
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            return _latestScan.Any(x => x.Role == InstanceRole.Main && x.Windows.Any(w => w.Handle == fg));
+        }
+
+        private void SyncGamingDwmPauseState()
+        {
+            bool shouldPause = _performanceModeToggle != null &&
+                               _performanceModeToggle.IsChecked == true &&
+                               _dockedHwnd == IntPtr.Zero &&
+                               IsForegroundMainRoblox();
+
+            if (shouldPause == _dwmPausedForGaming) return;
+            _dwmPausedForGaming = shouldPause;
+            UpdateRefreshInterval();
+
+            if (shouldPause)
+            {
+                UnregisterAllTileThumbnails();
+                RefreshAllTileVisualStates();
+            }
+            else if (IsWindowsTabActive)
+            {
+                ResumeWindowsOverview();
+            }
+        }
+
         private void OnHostActivationChanged(bool hostActive)
         {
+            SyncGamingDwmPauseState();
             if (!IsWindowsTabActive) return;
             UpdateStageToolbarState();
             RefreshAllTileVisualStates();
@@ -1351,7 +1483,7 @@ namespace RoMulti
 
         private void EnsureTileThumbnail(WindowTile tile)
         {
-            if (!IsWindowsTabActive || tile.IsMinimized || tile.IsCloaked || !NativeMethods.IsWindow(tile.Handle))
+            if (!IsWindowsTabActive || _dwmPausedForGaming || tile.IsMinimized || tile.IsCloaked || !NativeMethods.IsWindow(tile.Handle))
             {
                 UnregisterTileThumbnail(tile);
                 return;

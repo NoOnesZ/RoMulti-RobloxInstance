@@ -472,7 +472,7 @@ namespace RoMulti
             };
         }
 
-        private Popup BuildPopupCard(UIElement target, StackPanel content)
+        private Popup BuildPopupCard(UIElement target, UIElement content)
         {
             var card = new Border
             {
@@ -529,10 +529,10 @@ namespace RoMulti
         private RadioButton CreateThemeOption(string label, bool dark)
         {
             var option = CreateSegmentOption(label, "AppTheme", _darkTheme == dark);
-            option.MinWidth = 48;
+            option.MinWidth = 42;
             option.MinHeight = 24;
             option.FontSize = 11.5;
-            option.Padding = new Thickness(9, 2, 9, 2);
+            option.Padding = new Thickness(7, 2, 7, 2);
             System.Windows.Automation.AutomationProperties.SetName(option, label + " theme");
             option.Checked += (s, e) => ChangeTheme(dark);
             return option;

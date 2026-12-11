@@ -1,0 +1,44 @@
+---
+title: RoMulti — Pitfalls & Hard Constraints
+tags:
+  - romulti
+  - constraints
+  - pitfalls
+  - lessons-learned
+updated: 2026-12-11
+---
+
+# Pitfalls & Hard Constraints
+
+Kembali ke [[00 - RoMulti Home]] · Lihat juga [[02 - Architecture & Methods]].
+
+> [!CAUTION] Wajib Dibaca Sebelum Mengubah Kode
+> Semua poin di bawah ini berasal dari bug nyata atau batasan teknis yang sudah pernah terjadi. Jangan dilanggar.
+
+## 1. Compiler & Shell Constraints
+- **Ketat C# 5 (`csc.exe` .NET Framework 4.0.30319):**
+  - **DILARANG** memakai syntax C# 6+: `?.`, `$""` string interpolation, `out var`, `is Type var`, expression-bodied members, atau named arguments sebelum positional `ref`/`out`.
+  - Gunakan `string.Format(...)`, `if (x != null)`, dan argumen posisional untuk parameter `out`/`ref`.
+- **Windows PowerShell 5.1:**
+  - **DILARANG** memakai `&&` atau `||`; pakai `;` dan cek `$LASTEXITCODE`.
+  - Jangan pakai `@(...)` single-element dalam assignment `if` untuk splatting `csc.exe` (ter-unwrap menjadi `string` → `CS2007`); bangun satu array `$cscArgs`.
+
+## 2. Anti-Cheat & Keamanan Proses Roblox
+- **ZERO Injection & ZERO Memory Editing:** Jangan pernah menyuntikkan DLL, hook D3D11, atau menulis memori `RobloxPlayerBeta.exe`. Gunakan hanya Win32 API standar + `GlobalBasicSettings_13.xml` + Registry Windows.
+- **Jangan Bergantung pada Rendering FastFlags (`ClientAppSettings.json`):** Roblox sudah menerapkan allowlist ketat sehingga sebagian besar FFlag grafis diabaikan.
+- **Jangan Set `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`:** Job Object CPU cap tidak boleh mematikan Roblox ketika RoMulti ditutup/crash.
+- **Jangan Kirim `WM_CLOSE` ke Roblox:** `WM_CLOSE` memicu Roblox Systray relaunch (`[FLog::Systray]`) yang mengirim sinyal `ROBLOX_singletonEvent` dan ikut menutup semua instance Roblox lain! Selalu verifikasi `ProcessName == "RobloxPlayerBeta"` lalu `Process.Kill()`.
+- **Jangan Set `SetParent` ke Window Roblox:** Mematahkan Direct3D11 swapchain & Shift-Lock; docking wajib via `SetWindowPos`.
+- **Jangan Bunuh Proses User Saat Build/Test:** Jangan pernah `Kill` `RobloxPlayerBeta.exe` atau `RoMulti.exe` milik user. Jika `RoMulti.exe` terkunci saat build, output ke `build\RoMulti.exe` atau rename sementara ke `*.bak`.
+
+## 3. Bug Historis yang Sudah Diperbaiki (Jangan Sampai Regresi)
+1. **Channel/Version Mismatch Launch Loop:** `RobloxPlayerBeta.exe` di folder `version-*` test channel (`ztest*`) bisa punya timestamp lebih baru dari production, memicu `RobloxPlayerInstaller.exe -force` yang mematikan instance pertama. Solusi: `FindLatestRobloxPlayerExe()` cek proses berjalan → registry `roblox-player` → disk fallback.
+2. **Young Process Caching di Auto-Unlock:** Roblox membuat `ROBLOX_singletonEvent` ~0,5–2 detik setelah proses start. Jangan cache proses `< 20 detik` atau tanpa window sebagai `Unlocked`.
+3. **`--cpu-cap-guard` Protocol `"ERR"` vs Pipe Crash:** Balasan `"ERR"` yang bersih dari guard **TIDAK BOLEH** memanggil `CloseCpuGuard()`, karena menutup stdin guard akan mencabut CPU cap, affinity, boost, dan power plan semua akun lain! Selalu `Console.Out.Flush()` setelah setiap `WriteLine("ERR")` di guard.
+4. **EcoQoS Unsupported di OS/VM Lama:** `SetProcessInformation(ProcessPowerThrottling)` bisa mengembalikan Win32 error `87` (`ERROR_INVALID_PARAMETER`) atau `50` (`ERROR_NOT_SUPPORTED`). Perlakukan sebagai gracefully unsupported agar tidak memicu retry loop 45 detik tanpa henti.
+5. **Tray Actions Membaca `_instances` Basi:** Saat window tersembunyi di Tray (`!IsDashboardVisible`), `_instances` tidak di-update — aksi Tray (`UnlockAllAsync`, `TileAllWindows`, `OptimizeRamNowAsync`, `LaunchNewRoblox`) wajib membaca `_latestScan`.
+6. **WPF Dark Mode `ComboBox` & `ScrollBar`:**
+   - Default `ComboBox` Aero2 berwarna putih/terang sementara `Foreground` Dark Mode putih → teks hilang! Selalu pertahankan custom `ComboBox` & `ComboBoxItem` style di `MainWindow.Theme.cs`.
+   - `XamlReader.Parse` untuk template `ScrollBar` / `ComboBox` wajib menyertakan `xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'`.
+7. **DWM Thumbnail Overlap:** `DwmRegisterThumbnail` menggambar di atas piksel WPF. Jangan menaruh tombol/overlay WPF di atas area live video thumbnail.
+8. **`Install.ps1` + Elevated RoMulti:** `Get-Process -Name RoMulti` dari user biasa menghasilkan `$_.Path == $null` untuk proses elevated. Cek `$null -eq $p` dan tangkap `IOException`/`UnauthorizedAccessException` di `File.Replace`.
