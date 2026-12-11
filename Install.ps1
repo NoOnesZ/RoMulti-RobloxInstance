@@ -13,9 +13,13 @@ if (!(Test-Path -LiteralPath $source -PathType Leaf)) {
 $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 $destination = Join-Path $InstallRoot "RoMulti.exe"
 $running = Get-Process -Name RoMulti -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -eq $destination }
+    Where-Object {
+        $p = $null
+        try { $p = $_.Path } catch {}
+        $p -eq $destination -or $null -eq $p
+    }
 if ($running) {
-    throw "Choose Exit RoMulti in the tray before installing this update."
+    throw "Choose Exit RoMulti in the tray (or close any elevated RoMulti window) before installing this update."
 }
 
 [IO.Directory]::CreateDirectory($InstallRoot) | Out-Null
@@ -25,14 +29,18 @@ try {
     [IO.File]::Copy($source, $temporary)
     if (Test-Path -LiteralPath $destination -PathType Leaf) {
         $backup = $temporary + ".bak"
-        [IO.File]::Replace($temporary, $destination, $backup)
-        Remove-Item -LiteralPath $backup
+        try {
+            [IO.File]::Replace($temporary, $destination, $backup)
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            throw "Choose Exit RoMulti in the tray (or close any elevated RoMulti window) before installing this update."
+        }
+        Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
     } else {
         [IO.File]::Move($temporary, $destination)
     }
 } finally {
     if (Test-Path -LiteralPath $temporary -PathType Leaf) {
-        Remove-Item -LiteralPath $temporary
+        Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue
     }
 }
 

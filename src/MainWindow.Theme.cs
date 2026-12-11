@@ -255,6 +255,81 @@ namespace RoMulti
             miStyle.Setters.Add(new Setter(Control.FontFamilyProperty, AppFont));
             miStyle.Setters.Add(new Setter(Control.FontSizeProperty, 12.5));
             Resources.Add(typeof(MenuItem), miStyle);
+
+            // Live-bound theme resources for XAML ControlTemplates (ComboBox popup & hover states)
+            Resources["RoMultiBgSurface"] = BgSurface;
+            Resources["RoMultiBgElevated"] = BgElevated;
+            Resources["RoMultiBgHover"] = BgHover;
+            Resources["RoMultiBorderSubtle"] = BorderSubtle;
+            Resources["RoMultiTextSecondary"] = TextSecondary;
+            Resources["RoMultiAccentBlue"] = AccentBlue;
+            Resources["RoMultiAccentBlueBg"] = AccentBlueBg;
+
+            // Modern themed ComboBox & ComboBoxItem (readable in both Dark & Light modes)
+            var cbStyle = new Style(typeof(ComboBox));
+            cbStyle.Setters.Add(new Setter(Control.BackgroundProperty, BgElevated));
+            cbStyle.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
+            cbStyle.Setters.Add(new Setter(Control.BorderBrushProperty, BorderSubtle));
+            cbStyle.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+            cbStyle.Setters.Add(new Setter(Control.FontFamilyProperty, AppFont));
+            cbStyle.Setters.Add(new Setter(Control.FontSizeProperty, 12.0));
+            cbStyle.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
+            cbStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(9, 4, 24, 4)));
+
+            const string cbTemplateXaml =
+                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ComboBox'>" +
+                "  <Grid>" +
+                "    <ToggleButton x:Name='ToggleBtn' Focusable='False' ClickMode='Press' IsChecked='{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}'>" +
+                "      <ToggleButton.Template>" +
+                "        <ControlTemplate TargetType='ToggleButton'>" +
+                "          <Border x:Name='CbBd' CornerRadius='7' Background='{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}' BorderBrush='{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}' BorderThickness='{Binding BorderThickness, RelativeSource={RelativeSource AncestorType=ComboBox}}'>" +
+                "            <Path Data='M 0,0 L 4,4 L 8,0' Stroke='{DynamicResource RoMultiTextSecondary}' StrokeThickness='1.5' StrokeStartLineCap='Round' StrokeEndLineCap='Round' HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,1,9,0'/>" +
+                "          </Border>" +
+                "          <ControlTemplate.Triggers>" +
+                "            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='CbBd' Property='BorderBrush' Value='{DynamicResource RoMultiAccentBlue}'/></Trigger>" +
+                "            <Trigger Property='IsChecked' Value='True'><Setter TargetName='CbBd' Property='BorderBrush' Value='{DynamicResource RoMultiAccentBlue}'/></Trigger>" +
+                "          </ControlTemplate.Triggers>" +
+                "        </ControlTemplate>" +
+                "      </ToggleButton.Template>" +
+                "    </ToggleButton>" +
+                "    <ContentPresenter x:Name='ContentSite' IsHitTestVisible='False' Content='{TemplateBinding SelectionBoxItem}' ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}' Margin='{TemplateBinding Padding}' VerticalAlignment='Center' HorizontalAlignment='Left'/>" +
+                "    <Popup x:Name='PART_Popup' Placement='Bottom' VerticalOffset='4' IsOpen='{TemplateBinding IsDropDownOpen}' AllowsTransparency='True' Focusable='False' PopupAnimation='Fade'>" +
+                "      <Border MinWidth='{TemplateBinding ActualWidth}' MaxHeight='{TemplateBinding MaxDropDownHeight}' Background='{DynamicResource RoMultiBgSurface}' BorderBrush='{DynamicResource RoMultiBorderSubtle}' BorderThickness='1' CornerRadius='8' Padding='4'>" +
+                "        <ScrollViewer VerticalScrollBarVisibility='Auto'><ItemsPresenter/></ScrollViewer>" +
+                "      </Border>" +
+                "    </Popup>" +
+                "  </Grid>" +
+                "  <ControlTemplate.Triggers>" +
+                "    <Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='0.45'/></Trigger>" +
+                "  </ControlTemplate.Triggers>" +
+                "</ControlTemplate>";
+            cbStyle.Setters.Add(new Setter(Control.TemplateProperty, System.Windows.Markup.XamlReader.Parse(cbTemplateXaml)));
+            Resources.Add(typeof(ComboBox), cbStyle);
+
+            var cbiStyle = new Style(typeof(ComboBoxItem));
+            var cbiTpl = new ControlTemplate(typeof(ComboBoxItem));
+            var cbiBd = new FrameworkElementFactory(typeof(Border));
+            cbiBd.Name = "CbiBd";
+            cbiBd.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            cbiBd.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            cbiBd.SetValue(Border.PaddingProperty, new Thickness(8, 5, 8, 5));
+            cbiBd.SetValue(FrameworkElement.CursorProperty, Cursors.Hand);
+            var cbiCp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cbiCp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+            cbiBd.AppendChild(cbiCp);
+            cbiTpl.VisualTree = cbiBd;
+            var cbiHover = new Trigger { Property = ComboBoxItem.IsHighlightedProperty, Value = true };
+            cbiHover.Setters.Add(new Setter(Border.BackgroundProperty, BgHover, "CbiBd"));
+            cbiTpl.Triggers.Add(cbiHover);
+            var cbiSel = new Trigger { Property = ComboBoxItem.IsSelectedProperty, Value = true };
+            cbiSel.Setters.Add(new Setter(Border.BackgroundProperty, AccentBlueBg, "CbiBd"));
+            cbiSel.Setters.Add(new Setter(Control.ForegroundProperty, AccentBlue));
+            cbiTpl.Triggers.Add(cbiSel);
+            cbiStyle.Setters.Add(new Setter(Control.TemplateProperty, cbiTpl));
+            cbiStyle.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
+            cbiStyle.Setters.Add(new Setter(Control.FontFamilyProperty, AppFont));
+            cbiStyle.Setters.Add(new Setter(Control.FontSizeProperty, 12.0));
+            Resources.Add(typeof(ComboBoxItem), cbiStyle);
         }
 
         private ToggleButton CreateModernSwitch(string label, bool isChecked, string tooltip)
