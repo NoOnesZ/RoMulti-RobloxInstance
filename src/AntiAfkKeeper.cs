@@ -11,12 +11,22 @@ namespace RoMulti
         MovementPattern
     }
 
+    public enum InstanceAntiAfkMode
+    {
+        Default,
+        ClickOnly,
+        Movement,
+        Off
+    }
+
     public sealed class AntiAfkPulseResult
     {
         public int PulsedCount { get; set; }
         public int FocusFailedCount { get; set; }
+        public int InputFailedCount { get; set; }
+        public bool FocusRestoreFailed { get; set; }
+        public bool Interrupted { get; set; }
         public bool DeferredBecauseUserBusy { get; set; }
-        public string PatternUsed { get; set; }
         public string Summary { get; set; }
     }
 
@@ -26,15 +36,14 @@ namespace RoMulti
 
         private static readonly Random Rng = new Random();
         private static readonly Dictionary<int, int> PatrolStepByPid = new Dictionary<int, int>();
+        private static readonly string FocusTracePath = Environment.GetEnvironmentVariable("ROMULTI_FOCUS_TRACE");
 
-        private const ushort VK_MENU = 0x12;
         private const ushort VK_W = 0x57;
         private const ushort VK_A = 0x41;
         private const ushort VK_S = 0x53;
         private const ushort VK_D = 0x44;
         private const ushort VK_SPACE = 0x20;
 
-        private const ushort SCAN_ALT = 0x38;
         private const ushort SCAN_W = 0x11;
         private const ushort SCAN_A = 0x1E;
         private const ushort SCAN_S = 0x1F;
@@ -109,241 +118,343 @@ namespace RoMulti
             IList<RobloxInstanceInfo> targetInstances,
             AntiAfkMode mode,
             bool respectActiveUser,
-            bool allowMainRole)
+            bool allowMainRole,
+            CancellationToken cancellation = default(CancellationToken))
         {
-            var res = new AntiAfkPulseResult();
+            var result = new AntiAfkPulseResult();
             if (targetInstances == null || targetInstances.Count == 0)
             {
-                res.Summary = "No open Roblox windows to pulse.";
-                return res;
+                result.Summary = "No open Roblox windows to pulse.";
+                return result;
             }
 
-            if (respectActiveUser && IsUserActivelyHoldingInput(allowMainRole ? MainIdleMs : 1200))
+            if (respectActiveUser && IsUserActivelyHoldingInput(MainIdleMs))
             {
-                res.DeferredBecauseUserBusy = true;
-                res.Summary = "User actively pressing controls — deferring Anti-AFK pulse briefly.";
-                return res;
+                result.DeferredBecauseUserBusy = true;
+                result.Summary = "Waiting for idle.";
+                return result;
             }
 
-            NativeMethods.MSG dummyMsg;
-            NativeMethods.PeekMessage(out dummyMsg, IntPtr.Zero, 0, 0, NativeMethods.PM_NOREMOVE);
-
-            IntPtr prevForeground = NativeMethods.GetForegroundWindow();
-            NativeMethods.POINT prevCursor;
-            bool hadCursor = NativeMethods.GetCursorPos(out prevCursor);
-
-            int pulsed = 0;
-            int failedFocus = 0;
-            string lastPattern = "";
-
-            try
+            IntPtr expectedForeground = NativeMethods.GetForegroundWindow();
+            uint originalOwner;
+            if (expectedForeground == IntPtr.Zero ||
+                NativeMethods.GetWindowThreadProcessId(expectedForeground, out originalOwner) == 0)
             {
-                foreach (var inst in targetInstances)
+                result.FocusFailedCount++;
+                result.Summary = "Anti-AFK skipped because there is no foreground window to restore.";
+                return result;
+            }
+
+            foreach (var inst in targetInstances)
+            {
+                if (cancellation.IsCancellationRequested || NativeMethods.GetForegroundWindow() != expectedForeground)
                 {
-                    if (inst == null || inst.WindowHandle == IntPtr.Zero) continue;
-                    if (!allowMainRole && inst.Role != InstanceRole.AfkSaver) continue;
-                    if (!NativeMethods.IsWindow(inst.WindowHandle)) continue;
-
-                    IntPtr hwnd = inst.WindowHandle;
-                    bool wasMinimized = NativeMethods.IsIconic(hwnd);
-                    bool wasForeground = (hwnd == prevForeground);
-
-                    if (!EnsureWindowFocused(hwnd))
-                    {
-                        failedFocus++;
-                        continue;
-                    }
-
-                    // Minimized + Idle/EcoQoS Roblox needs ~340ms after restore so D3D/input loop wakes cleanly.
-                    Thread.Sleep(wasMinimized ? 340 : RandInt(110, 155));
-
-                    NativeMethods.RECT rect;
-                    bool hasRect = NativeMethods.GetWindowRect(hwnd, out rect);
-
-                    if (mode == AntiAfkMode.ClickOnly)
-                    {
-                        lastPattern = "Click Only";
-                        if (hasRect)
-                        {
-                            SendSafeViewportClick(rect);
-                            Thread.Sleep(RandInt(35, 65));
-                            SendMicroMouseWiggle();
-                        }
-                    }
-                    else
-                    {
-                        int step;
-                        lock (PatrolStepByPid)
-                        {
-                            if (!PatrolStepByPid.TryGetValue(inst.ProcessId, out step)) step = 0;
-                            PatrolStepByPid[inst.ProcessId] = (step + 1) % 4;
-                        }
-
-                        if (hasRect)
-                        {
-                            SendSafeViewportClick(rect);
-                            Thread.Sleep(RandInt(35, 65));
-                            SendCameraNudge(step);
-                        }
-
-                        int holdMs = RandInt(950, 1200);
-                        switch (step)
-                        {
-                            case 0:
-                                lastPattern = "Move W + Jump";
-                                HoldKey(VK_W, SCAN_W, holdMs);
-                                break;
-                            case 1:
-                                lastPattern = "Move S + Jump";
-                                HoldKey(VK_S, SCAN_S, holdMs);
-                                break;
-                            case 2:
-                                lastPattern = "Move D + Jump";
-                                HoldKey(VK_D, SCAN_D, holdMs);
-                                break;
-                            default:
-                                lastPattern = "Move A + Jump";
-                                HoldKey(VK_A, SCAN_A, holdMs);
-                                break;
-                        }
-
-                        Thread.Sleep(RandInt(50, 90));
-                        HoldKey(VK_SPACE, SCAN_SPACE, RandInt(80, 125));
-                        Thread.Sleep(RandInt(45, 80));
-                    }
-
-                    if (wasMinimized && !wasForeground)
-                    {
-                        Thread.Sleep(45);
-                        NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWMINNOACTIVE);
-                    }
-
-                    pulsed++;
+                    result.Interrupted = true;
+                    break;
                 }
-            }
-            finally
-            {
-                if (prevForeground != IntPtr.Zero && NativeMethods.IsWindow(prevForeground))
-                    EnsureWindowFocused(prevForeground);
-                if (hadCursor)
-                    NativeMethods.SetCursorPos(prevCursor.X, prevCursor.Y);
+                if (inst == null || inst.AntiAfkModeOverride == InstanceAntiAfkMode.Off ||
+                    (!allowMainRole && inst.Role != InstanceRole.AfkSaver)) continue;
+
+                IntPtr hwnd = inst.WindowHandle;
+                uint owner;
+                if (hwnd == IntPtr.Zero || NativeMethods.GetWindowThreadProcessId(hwnd, out owner) == 0 ||
+                    owner != (uint)inst.ProcessId) continue;
+
+                bool minimized = NativeMethods.IsIconic(hwnd);
+                uint lastInput = GetLastInputTimestamp();
+                NativeMethods.POINT cursor;
+                bool hadCursor = NativeMethods.GetCursorPos(out cursor);
+                TraceFocus(inst.ProcessId, "borrow requested");
+                if (!EnsureWindowFocused(hwnd, expectedForeground))
+                {
+                    TraceFocus(inst.ProcessId, "borrow blocked");
+                    result.FocusFailedCount++;
+                    if (respectActiveUser && GetLastInputTimestamp() != lastInput)
+                    {
+                        result.Interrupted = true;
+                        break;
+                    }
+                    continue;
+                }
+
+                TraceFocus(inst.ProcessId, "borrowed");
+                Func<bool> canContinue = () => !cancellation.IsCancellationRequested &&
+                    OwnsForeground(hwnd, inst.ProcessId);
+                bool settled = false;
+                bool completed = false;
+                try
+                {
+                    settled = WaitForFocus(minimized ? 340 : RandInt(110, 155), canContinue) &&
+                        (!respectActiveUser || GetLastInputTimestamp() == lastInput);
+                    if (settled)
+                    {
+                        AntiAfkMode effectiveMode = inst.AntiAfkModeOverride == InstanceAntiAfkMode.ClickOnly
+                            ? AntiAfkMode.ClickOnly : inst.AntiAfkModeOverride == InstanceAntiAfkMode.Movement
+                            ? AntiAfkMode.MovementPattern : mode;
+                        TraceFocus(inst.ProcessId, "input " + effectiveMode);
+                        completed = PulseFocusedWindow(hwnd, effectiveMode, inst.ProcessId, canContinue);
+                        TraceFocus(inst.ProcessId, completed ? "input completed" : "input stopped");
+                    }
+                }
+                finally
+                {
+                    // Undo a borrowed foreground even when sending input failed. Never move
+                    // the foreground back after a different window has already taken it.
+                    if (OwnsForeground(hwnd, inst.ProcessId))
+                    {
+                        if (settled && canContinue() && hadCursor &&
+                            (completed || GetLastInputTimestamp() == lastInput))
+                            NativeMethods.SetCursorPos(cursor.X, cursor.Y);
+                        if (expectedForeground != hwnd)
+                        {
+                            TraceFocus(inst.ProcessId, "return requested");
+                            result.FocusRestoreFailed = !RestoreBorrowedFocus(hwnd, inst.ProcessId,
+                                expectedForeground, originalOwner, minimized);
+                            TraceFocus(inst.ProcessId, result.FocusRestoreFailed ? "return blocked" : "returned");
+                            if (minimized && NativeMethods.GetForegroundWindow() == expectedForeground)
+                                NativeMethods.ShowWindowAsync(hwnd, NativeMethods.SW_SHOWMINNOACTIVE);
+                        }
+                    }
+                }
+
+                if (completed) result.PulsedCount++;
+                if (result.FocusRestoreFailed || cancellation.IsCancellationRequested ||
+                    NativeMethods.GetForegroundWindow() != expectedForeground || !settled ||
+                    (!completed && respectActiveUser && GetLastInputTimestamp() != lastInput))
+                {
+                    result.Interrupted = true;
+                    break;
+                }
+
+                if (!completed) result.InputFailedCount++;
             }
 
-            res.PulsedCount = pulsed;
-            res.FocusFailedCount = failedFocus;
-            res.PatternUsed = lastPattern;
-            res.Summary = failedFocus > 0
-                ? string.Format("Anti-AFK ({0}): {1} OK, {2} focus blocked.", lastPattern, pulsed, failedFocus)
-                : string.Format("Anti-AFK ({0}) pulsed {1} account(s).", lastPattern, pulsed);
-            return res;
+            result.Summary = result.FocusRestoreFailed ? "Windows did not return focus to the previous app."
+                : result.Interrupted ? "Pulse stopped after an input or foreground change, or cancellation."
+                : string.Format("{0} account(s) pulsed, {1} focus blocked, {2} input failed.",
+                    result.PulsedCount, result.FocusFailedCount, result.InputFailedCount);
+            return result;
         }
 
-        private static bool EnsureWindowFocused(IntPtr hwnd)
+        private static bool OwnsForeground(IntPtr hwnd, int pid)
         {
-            if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd)) return false;
+            uint owner;
+            return NativeMethods.GetForegroundWindow() == hwnd &&
+                NativeMethods.GetWindowThreadProcessId(hwnd, out owner) != 0 && owner == (uint)pid;
+        }
 
-            if (NativeMethods.IsIconic(hwnd))
-                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
-            else
-                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
+        private static uint GetLastInputTimestamp()
+        {
+            var info = new NativeMethods.LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.LASTINPUTINFO)) };
+            return NativeMethods.GetLastInputInfo(ref info) ? info.dwTime : 0;
+        }
 
-            NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY);
-            NativeMethods.BringWindowToTop(hwnd);
-            if (NativeMethods.SetForegroundWindow(hwnd) && NativeMethods.GetForegroundWindow() == hwnd)
-                return true;
+        private static bool WaitForFocus(int delay, Func<bool> canContinue)
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (canContinue())
+            {
+                int remaining = delay - (int)timer.ElapsedMilliseconds;
+                if (remaining <= 0) return true;
+                Thread.Sleep(Math.Min(remaining, 20));
+            }
+            return false;
+        }
 
-            // Alt key tap unlocks Windows foreground lock safely without triggering menu activation
-            SendKey(VK_MENU, SCAN_ALT, keyUp: false);
-            SendKey(VK_MENU, SCAN_ALT, keyUp: true);
+        private static bool PulseFocusedWindow(IntPtr hwnd, AntiAfkMode mode, int pid, Func<bool> canContinue)
+        {
+            NativeMethods.RECT rect;
+            if (!NativeMethods.GetWindowRect(hwnd, out rect) ||
+                !SendViewportClick(hwnd, rect, canContinue) ||
+                !WaitForFocus(RandInt(35, 65), canContinue)) return false;
 
-            IntPtr fg = NativeMethods.GetForegroundWindow();
-            uint fgPid;
-            uint targetPid;
-            uint fgTid = fg != IntPtr.Zero ? NativeMethods.GetWindowThreadProcessId(fg, out fgPid) : 0;
-            uint targetTid = NativeMethods.GetWindowThreadProcessId(hwnd, out targetPid);
-            uint curTid = NativeMethods.GetCurrentThreadId();
+            if (mode == AntiAfkMode.ClickOnly)
+            {
+                int dx = RandInt(0, 2) == 0 ? 3 : -3;
+                return SendMousePair(
+                    CreateMouseInput(dx, 0, NativeMethods.MOUSEEVENTF_MOVE),
+                    CreateMouseInput(-dx, 0, NativeMethods.MOUSEEVENTF_MOVE),
+                    canContinue);
+            }
 
-            bool attachedFg = false;
-            bool attachedTarget = false;
+            int step;
+            lock (PatrolStepByPid)
+            {
+                PatrolStepByPid.TryGetValue(pid, out step);
+                PatrolStepByPid[pid] = (step + 1) % 4;
+            }
+            if (!SendCameraNudge(step, canContinue)) return false;
+            ushort[] keys = { VK_W, VK_S, VK_D, VK_A };
+            ushort[] scans = { SCAN_W, SCAN_S, SCAN_D, SCAN_A };
+            return HoldKey(keys[step], scans[step], RandInt(950, 1200), canContinue) &&
+                WaitForFocus(RandInt(50, 90), canContinue) &&
+                HoldKey(VK_SPACE, SCAN_SPACE, RandInt(80, 125), canContinue);
+        }
+
+        private static bool EnsureWindowFocused(IntPtr target, IntPtr previous)
+        {
+            if (!NativeMethods.IsWindow(target)) return false;
+            if (NativeMethods.GetForegroundWindow() == target) return true;
+            if (NativeMethods.GetForegroundWindow() != previous) return false;
+
+            if (NativeMethods.IsIconic(target) &&
+                NativeMethods.ShowWindowAsync(target, NativeMethods.SW_RESTORE) &&
+                WaitForActivation(target, previous, 220)) return true;
+
+            // Keep the request subject to the foreground rules enforced by Windows.
+            if (NativeMethods.GetForegroundWindow() != previous) return false;
+            bool requested = NativeMethods.SetForegroundWindow(target);
+            return requested ? WaitForActivation(target, previous, 350)
+                : NativeMethods.GetForegroundWindow() == target;
+        }
+
+        private static bool RestoreBorrowedFocus(IntPtr borrowed, int borrowedPid, IntPtr original,
+            uint originalPid, bool wasMinimized)
+        {
+            uint owner;
+            if (NativeMethods.GetWindowThreadProcessId(original, out owner) == 0 ||
+                owner != originalPid || NativeMethods.IsIconic(original))
+                return !OwnsForeground(borrowed, borrowedPid);
+
+            if (!OwnsForeground(borrowed, borrowedPid)) return true;
+
+            // Post activation to the original window instead of waiting for another GUI thread.
+            if (NativeMethods.ShowWindowAsync(original, NativeMethods.SW_SHOW) &&
+                WaitForActivation(original, borrowed, 220)) return true;
+
+            // Windows chooses the next window when the borrowed window is minimized.
+            if (!OwnsForeground(borrowed, borrowedPid)) return true;
+            if (!NativeMethods.ShowWindowAsync(borrowed, NativeMethods.SW_MINIMIZE))
+                return !OwnsForeground(borrowed, borrowedPid);
+
+            WaitForFocus(200, () => OwnsForeground(borrowed, borrowedPid));
+            bool returned = NativeMethods.GetForegroundWindow() == original;
+            if (!wasMinimized && !OwnsForeground(borrowed, borrowedPid) && NativeMethods.IsIconic(borrowed) &&
+                NativeMethods.GetWindowThreadProcessId(borrowed, out owner) != 0 && owner == (uint)borrowedPid)
+                NativeMethods.ShowWindowAsync(borrowed, NativeMethods.SW_SHOWNOACTIVATE);
+
+            return returned;
+        }
+
+        private static bool WaitForActivation(IntPtr target, IntPtr previous, int timeoutMs)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            do
+            {
+                IntPtr foreground = NativeMethods.GetForegroundWindow();
+                if (foreground == target) return true;
+                if (foreground != previous && foreground != IntPtr.Zero) return false;
+                Thread.Sleep(15);
+            }
+            while (clock.ElapsedMilliseconds < timeoutMs);
+            return NativeMethods.GetForegroundWindow() == target;
+        }
+
+        private static void TraceFocus(int pid, string phase)
+        {
+            if (string.IsNullOrEmpty(FocusTracePath)) return;
             try
             {
-                if (fgTid != 0 && fgTid != curTid)
-                    attachedFg = NativeMethods.AttachThreadInput(curTid, fgTid, true);
-                if (targetTid != 0 && targetTid != curTid)
-                    attachedTarget = NativeMethods.AttachThreadInput(curTid, targetTid, true);
+                System.IO.File.AppendAllText(FocusTracePath,
+                    string.Format("{0:o},{1},{2}{3}", DateTime.UtcNow, pid, phase, Environment.NewLine));
+            }
+            catch (System.IO.IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
+        }
 
-                NativeMethods.BringWindowToTop(hwnd);
-                NativeMethods.SetForegroundWindow(hwnd);
+        private static bool IsUncoveredViewportPoint(IntPtr target, NativeMethods.POINT point)
+        {
+            // Inspect window bounds without sending a hit-test message to a foreign GUI thread.
+            IntPtr window = NativeMethods.GetTopWindow(IntPtr.Zero);
+            for (int i = 0; window != IntPtr.Zero && i < 150; i++)
+            {
+                if (window == target) return true;
+                if (NativeMethods.IsWindowVisible(window) && !NativeMethods.IsIconic(window) &&
+                    !NativeMethods.IsWindowCloaked(window) && !NativeMethods.IsMouseTransparentLayeredWindow(window))
+                {
+                    NativeMethods.RECT bounds;
+                    if (NativeMethods.GetWindowRect(window, out bounds) &&
+                        point.X >= bounds.Left && point.X < bounds.Right &&
+                        point.Y >= bounds.Top && point.Y < bounds.Bottom) return false;
+                }
+                window = NativeMethods.GetWindow(window, NativeMethods.GW_HWNDNEXT);
+            }
+            return false;
+        }
+
+        private static bool SendViewportClick(IntPtr hwnd, NativeMethods.RECT rect, Func<bool> canContinue)
+        {
+            int width = rect.Right - rect.Left;
+            int height = rect.Bottom - rect.Top;
+            if (width < 100 || height < 100 || !canContinue()) return false;
+
+            var point = new NativeMethods.POINT
+            {
+                X = rect.Left + (int)(width * 0.62) + RandInt(-8, 9),
+                Y = rect.Top + (int)(height * 0.46) + RandInt(-8, 9)
+            };
+            if (!NativeMethods.SetCursorPos(point.X, point.Y) || !WaitForFocus(20, canContinue)) return false;
+
+            NativeMethods.POINT actual;
+            if (!NativeMethods.GetCursorPos(out actual) || actual.X != point.X || actual.Y != point.Y ||
+                !IsUncoveredViewportPoint(hwnd, point)) return false;
+
+            return SendMousePair(
+                CreateMouseInput(0, 0, NativeMethods.MOUSEEVENTF_LEFTDOWN),
+                CreateMouseInput(0, 0, NativeMethods.MOUSEEVENTF_LEFTUP), canContinue, releaseIfPartial: true);
+        }
+
+        private static bool SendMousePair(NativeMethods.INPUT first, NativeMethods.INPUT second,
+            Func<bool> canContinue, bool releaseIfPartial = false)
+        {
+            if (!canContinue()) return false;
+            uint sent = NativeMethods.SendInput(2, new[] { first, second }, Marshal.SizeOf(typeof(NativeMethods.INPUT)));
+            if (sent == 1 && releaseIfPartial) TrySend(second);
+            return sent == 2;
+        }
+
+        private static bool SendCameraNudge(int step, Func<bool> canContinue)
+        {
+            int direction = step % 2 == 0 ? 1 : -1;
+            int perChunk = direction * RandInt(26, 48) / 4;
+            if (!canContinue() || !TrySend(CreateMouseInput(0, 0, NativeMethods.MOUSEEVENTF_RIGHTDOWN)))
+                return false;
+            try
+            {
+                if (!WaitForFocus(25, canContinue)) return false;
+                for (int i = 0; i < 4; i++)
+                {
+                    if (!canContinue() || !TrySend(CreateMouseInput(perChunk, 0, NativeMethods.MOUSEEVENTF_MOVE)) ||
+                        !WaitForFocus(18, canContinue)) return false;
+                }
+                return true;
             }
             finally
             {
-                if (attachedTarget) NativeMethods.AttachThreadInput(curTid, targetTid, false);
-                if (attachedFg) NativeMethods.AttachThreadInput(curTid, fgTid, false);
+                TrySend(CreateMouseInput(0, 0, NativeMethods.MOUSEEVENTF_RIGHTUP));
             }
-
-            return NativeMethods.GetForegroundWindow() == hwnd;
         }
 
-        private static void SendSafeViewportClick(NativeMethods.RECT r)
+        private static bool HoldKey(ushort vk, ushort scan, int durationMs, Func<bool> canContinue)
         {
-            int w = Math.Max(100, r.Right - r.Left);
-            int h = Math.Max(100, r.Bottom - r.Top);
-            // Safe center-right neutral spot avoids Roblox topbar, left chat, and bottom hotbar.
-            int x = r.Left + (int)(w * 0.62) + RandInt(-8, 9);
-            int y = r.Top + (int)(h * 0.46) + RandInt(-8, 9);
-            NativeMethods.SetCursorPos(x, y);
-            Thread.Sleep(20);
-
-            var inputs = new[]
+            if (!canContinue() || !SendKey(vk, scan, keyUp: false)) return false;
+            try
             {
-                CreateMouseInput(0, 0, NativeMethods.MOUSEEVENTF_LEFTDOWN),
-                CreateMouseInput(0, 0, NativeMethods.MOUSEEVENTF_LEFTUP)
-            };
-            NativeMethods.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(NativeMethods.INPUT)));
-        }
-
-        private static void SendMicroMouseWiggle()
-        {
-            int dx = RandInt(0, 2) == 0 ? 3 : -3;
-            var inputs = new[]
-            {
-                CreateMouseInput(dx, 0, NativeMethods.MOUSEEVENTF_MOVE),
-                CreateMouseInput(-dx, 0, NativeMethods.MOUSEEVENTF_MOVE)
-            };
-            NativeMethods.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(NativeMethods.INPUT)));
-        }
-
-        private static void SendCameraNudge(int step)
-        {
-            int dir = (step % 2 == 0) ? 1 : -1;
-            int totalDrag = dir * RandInt(26, 48);
-            int chunks = 4;
-            int perChunk = totalDrag / chunks;
-
-            var down = new[] { CreateMouseInput(0, 0, NativeMethods.MOUSEEVENTF_RIGHTDOWN) };
-            NativeMethods.SendInput(1, down, Marshal.SizeOf(typeof(NativeMethods.INPUT)));
-            Thread.Sleep(25);
-
-            for (int i = 0; i < chunks; i++)
-            {
-                var move = new[] { CreateMouseInput(perChunk, 0, NativeMethods.MOUSEEVENTF_MOVE) };
-                NativeMethods.SendInput(1, move, Marshal.SizeOf(typeof(NativeMethods.INPUT)));
-                Thread.Sleep(18);
+                return WaitForFocus(durationMs, canContinue);
             }
-
-            var up = new[] { CreateMouseInput(0, 0, NativeMethods.MOUSEEVENTF_RIGHTUP) };
-            NativeMethods.SendInput(1, up, Marshal.SizeOf(typeof(NativeMethods.INPUT)));
-            Thread.Sleep(30);
+            finally
+            {
+                SendKey(vk, scan, keyUp: true);
+            }
         }
 
-        private static void HoldKey(ushort vk, ushort scan, int durationMs)
+        private static bool TrySend(NativeMethods.INPUT input)
         {
-            SendKey(vk, scan, keyUp: false);
-            Thread.Sleep(Math.Max(30, durationMs));
-            SendKey(vk, scan, keyUp: true);
+            return NativeMethods.SendInput(1, new[] { input }, Marshal.SizeOf(typeof(NativeMethods.INPUT))) == 1;
         }
 
-        private static void SendKey(ushort vk, ushort scan, bool keyUp)
+        private static bool SendKey(ushort vk, ushort scan, bool keyUp)
         {
             uint flags = NativeMethods.KEYEVENTF_SCANCODE | (keyUp ? NativeMethods.KEYEVENTF_KEYUP : 0u);
             var input = new NativeMethods.INPUT
@@ -361,7 +472,7 @@ namespace RoMulti
                     }
                 }
             };
-            NativeMethods.SendInput(1, new[] { input }, Marshal.SizeOf(typeof(NativeMethods.INPUT)));
+            return TrySend(input);
         }
 
         private static NativeMethods.INPUT CreateMouseInput(int dx, int dy, uint flags)

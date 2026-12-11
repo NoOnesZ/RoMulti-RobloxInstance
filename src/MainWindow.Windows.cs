@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Security;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -11,7 +9,6 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
-using Microsoft.Win32;
 
 namespace RoMulti
 {
@@ -19,7 +16,10 @@ namespace RoMulti
     {
         private const string AfkWindowSizeSetting = "AfkWindowSize";
         private AfkWindowSize _afkWindowSize = ReadAfkWindowSize();
+        private bool _mainRestoreFullscreen = string.Equals(ReadStringSetting("MainWindowRestoreMode", "Normal"), "Fullscreen", StringComparison.OrdinalIgnoreCase);
         private readonly Dictionary<IntPtr, int> _sizedAfkWindows = new Dictionary<IntPtr, int>();
+        private readonly Dictionary<IntPtr, DateTime> _resizeRetryAfter = new Dictionary<IntPtr, DateTime>();
+        private readonly Dictionary<IntPtr, SavedWindowState> _preAfkWindowStates = new Dictionary<IntPtr, SavedWindowState>();
         private readonly HashSet<IntPtr> _autoMinimizedAfkWindows = new HashSet<IntPtr>();
         private readonly Dictionary<IntPtr, SavedWindowState> _savedWindowStates = new Dictionary<IntPtr, SavedWindowState>();
         private readonly Dictionary<IntPtr, WindowTile> _tiles = new Dictionary<IntPtr, WindowTile>();
@@ -62,7 +62,6 @@ namespace RoMulti
 
         private sealed class SavedWindowState
         {
-            public int ProcessId;
             public NativeMethods.RECT Bounds;
             public bool WasMaximized;
         }
@@ -90,17 +89,8 @@ namespace RoMulti
 
         private static AfkWindowSize ReadAfkWindowSize()
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(ThemeRegistryPath))
-                {
-                    var name = key == null ? null : key.GetValue(AfkWindowSizeSetting) as string;
-                    return AfkWindowSize.Options.FirstOrDefault(size => size.Name == name) ?? AfkWindowSize.Options[0];
-                }
-            }
-            catch (IOException) { return AfkWindowSize.Options[0]; }
-            catch (UnauthorizedAccessException) { return AfkWindowSize.Options[0]; }
-            catch (SecurityException) { return AfkWindowSize.Options[0]; }
+            var name = ReadStringSetting(AfkWindowSizeSetting, null);
+            return AfkWindowSize.Options.FirstOrDefault(size => size.Name == name) ?? AfkWindowSize.Options[0];
         }
 
         private UIElement BuildAfkSizeSegmentPicker()
@@ -137,15 +127,16 @@ namespace RoMulti
                 btn.Padding = new Thickness(6, 3, 6, 3);
                 btn.Margin = i > 0 ? new Thickness(3, 0, 0, 0) : new Thickness(0);
                 AutomationProperties.SetName(btn, "AFK window size " + capturedSize.Name);
-                btn.Checked += async (s, e) =>
+                btn.Checked += (s, e) =>
                 {
                     if (capturedSize == _afkWindowSize) return;
                     _afkWindowSize = capturedSize;
                     _sizedAfkWindows.Clear();
+                    _resizeRetryAfter.Clear();
                     detailText.Text = capturedSize.ToString();
                     if (_statusAfkSizeText != null) _statusAfkSizeText.Text = "AFK Size: " + capturedSize.Name;
-                    SaveAfkWindowSize();
-                    await RefreshAsync(allowAutoActions: false);
+                    SaveStringSetting(AfkWindowSizeSetting, _afkWindowSize.Name);
+                    AwaitUi(RefreshAsync(allowAutoActions: false));
                 };
                 Grid.SetColumn(btn, i);
                 grid.Children.Add(btn);
@@ -157,24 +148,16 @@ namespace RoMulti
             return outer;
         }
 
-        private void SaveAfkWindowSize()
-        {
-            try
-            {
-                using (var key = Registry.CurrentUser.CreateSubKey(ThemeRegistryPath))
-                    key.SetValue(AfkWindowSizeSetting, _afkWindowSize.Name, RegistryValueKind.String);
-            }
-            catch (IOException) { Log("WARN", "Could not save the AFK window size."); }
-            catch (UnauthorizedAccessException) { Log("WARN", "Could not save the AFK window size."); }
-            catch (SecurityException) { Log("WARN", "Could not save the AFK window size."); }
-        }
-
         private async Task ApplyAfkWindowSizesAsync(List<RobloxInstanceInfo> scanned)
         {
             var activeWindows = new HashSet<IntPtr>(scanned.SelectMany(inst => inst.Windows.Select(window => window.Handle)));
             foreach (var closedWindow in _sizedAfkWindows.Keys.Where(hwnd => !activeWindows.Contains(hwnd)).ToList())
                 _sizedAfkWindows.Remove(closedWindow);
+            foreach (var closedWindow in _preAfkWindowStates.Keys.Where(hwnd => !activeWindows.Contains(hwnd)).ToList())
+                _preAfkWindowStates.Remove(closedWindow);
             _autoMinimizedAfkWindows.RemoveWhere(hwnd => !activeWindows.Contains(hwnd));
+            foreach (var hwnd in _resizeRetryAfter.Keys.Where(hwnd => !activeWindows.Contains(hwnd)).ToList())
+                _resizeRetryAfter.Remove(hwnd);
 
             bool autoMin = _afkAutoMinimizeToggle != null && _afkAutoMinimizeToggle.IsChecked == true;
             bool autoResize = _afkAutoResizeToggle != null && _afkAutoResizeToggle.IsChecked == true;
@@ -189,6 +172,9 @@ namespace RoMulti
                     // Do not fight the Live Stage while the user is actively controlling this window.
                     if (window.Handle == _dockedHwnd) continue;
 
+                    // Capture normal pre-AFK bounds once before shrinking or minimizing so Set Main restores cleanly.
+                    CapturePreAfkWindowStateIfNormal(window.Handle, inst.ProcessId);
+
                     if (autoMin && window.Handle != fg && !window.IsMinimized &&
                         !_autoMinimizedAfkWindows.Contains(window.Handle))
                     {
@@ -201,8 +187,11 @@ namespace RoMulti
                         }
                     }
 
-                    if (!autoResize) continue;
-                    if (window.IsMinimized || window.IsMaximized) continue;
+                    if (!autoResize || window.IsMinimized || window.IsMaximized ||
+                        window.Handle == NativeMethods.GetForegroundWindow()) continue;
+                    DateTime nextRetry;
+                    if (_resizeRetryAfter.TryGetValue(window.Handle, out nextRetry) && DateTime.UtcNow < nextRetry)
+                        continue;
                     int ownerPid;
                     if (_sizedAfkWindows.TryGetValue(window.Handle, out ownerPid) && ownerPid == inst.ProcessId)
                         continue;
@@ -219,10 +208,11 @@ namespace RoMulti
                         NativeMethods.IsIconic(window.Handle) || NativeMethods.IsZoomed(window.Handle))
                         continue;
 
-                    _sizedAfkWindows[window.Handle] = inst.ProcessId;
                     NativeMethods.RECT actual;
                     if (resized && NativeMethods.GetWindowRect(window.Handle, out actual))
                     {
+                        _sizedAfkWindows[window.Handle] = inst.ProcessId;
+                        _resizeRetryAfter.Remove(window.Handle);
                         window.Width = actual.Right - actual.Left;
                         window.Height = actual.Bottom - actual.Top;
                         Log("OK", string.Format("{0} window: requested {1} × {2}, applied {3}.",
@@ -230,6 +220,7 @@ namespace RoMulti
                     }
                     else
                     {
+                        _resizeRetryAfter[window.Handle] = DateTime.UtcNow.AddSeconds(30);
                         Log("WARN", "Windows did not resize the AFK window for " + inst.Label + ".");
                     }
                 }
@@ -244,20 +235,7 @@ namespace RoMulti
             split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             // --- LEFT SIDEBAR: LIVE WINDOW CARDS ---
-            var sidebarCard = new Border
-            {
-                Background = BgSurface,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(12)
-            };
-
             var sidebarRoot = new DockPanel();
-
-            var sidebarHeader = new Grid { Margin = new Thickness(2, 0, 2, 10) };
-            sidebarHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            sidebarHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var headerLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             headerLeft.Children.Add(new TextBlock
@@ -285,17 +263,14 @@ namespace RoMulti
             };
             countPill.Child = _sidebarCountText;
             headerLeft.Children.Add(countPill);
-            Grid.SetColumn(headerLeft, 0);
-            sidebarHeader.Children.Add(headerLeft);
 
             var restoreAllBtn = CreateCompactButton("Wake All", BgElevated, TextSecondary, BorderSubtle);
             restoreAllBtn.Padding = new Thickness(9, 3, 9, 3);
             restoreAllBtn.FontSize = 11.5;
             restoreAllBtn.ToolTip = "Restore minimized Roblox windows behind RoMulti so all live previews stay active";
             restoreAllBtn.Click += (s, e) => RestoreAllMinimizedBehindHost();
-            Grid.SetColumn(restoreAllBtn, 1);
-            sidebarHeader.Children.Add(restoreAllBtn);
 
+            var sidebarHeader = MakeHeaderGrid(headerLeft, restoreAllBtn, new Thickness(2, 0, 2, 10));
             DockPanel.SetDock(sidebarHeader, Dock.Top);
             sidebarRoot.Children.Add(sidebarHeader);
 
@@ -309,6 +284,10 @@ namespace RoMulti
             };
             DockPanel.SetDock(_windowGridStatus, Dock.Top);
             sidebarRoot.Children.Add(_windowGridStatus);
+
+            var mainRestoreFooter = BuildMainRestoreModeBar();
+            DockPanel.SetDock(mainRestoreFooter, Dock.Bottom);
+            sidebarRoot.Children.Add(mainRestoreFooter);
 
             var listHost = new Grid();
             _windowListPanel = new StackPanel { Orientation = Orientation.Vertical };
@@ -338,29 +317,16 @@ namespace RoMulti
             listHost.Children.Add(_emptyWindowGrid);
             sidebarRoot.Children.Add(listHost);
 
-            sidebarCard.Child = sidebarRoot;
+            var sidebarCard = CreateSurfaceCard(sidebarRoot, new Thickness(12), new Thickness(0));
             Grid.SetColumn(sidebarCard, 0);
             split.Children.Add(sidebarCard);
 
             // --- RIGHT PANEL: LIVE INTERACTIVE STAGE ---
-            var stageCard = new Border
-            {
-                Background = BgSurface,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(12)
-            };
-
             var stageGrid = new Grid();
             stageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             stageGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             // Stage Toolbar
-            var stageTop = new Grid { Margin = new Thickness(2, 0, 2, 10) };
-            stageTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            stageTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
             var stageInfo = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _stageStateText = new TextBlock
             {
@@ -392,8 +358,6 @@ namespace RoMulti
                 VerticalAlignment = VerticalAlignment.Center
             };
             stageInfo.Children.Add(_stageTitleText);
-            Grid.SetColumn(stageInfo, 0);
-            stageTop.Children.Add(stageInfo);
 
             _stageActionsPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
@@ -407,9 +371,9 @@ namespace RoMulti
             _stageRoleBtn = CreateCompactButton("Set AFK", TealBg, TealAccent, TealAccent);
             _stageRoleBtn.Margin = new Thickness(0, 0, 6, 0);
             _stageRoleBtn.ToolTip = "Toggle between Main and AFK Saver for the active account";
-            _stageRoleBtn.Click += async (s, e) =>
+            _stageRoleBtn.Click += (s, e) =>
             {
-                if (_dockedPid > 0) await ToggleRoleForPidAsync(_dockedPid);
+                if (_dockedPid > 0) AwaitUi(ToggleRoleForPidAsync(_dockedPid));
             };
             _stageActionsPanel.Children.Add(_stageRoleBtn);
 
@@ -436,18 +400,16 @@ namespace RoMulti
 
             _stageCloseBtn = CreateCompactButton("Close", StatusRedBg, StatusRed, StatusRed);
             _stageCloseBtn.ToolTip = "Close / kill this Roblox instance (hold Shift to skip confirmation)";
-            _stageCloseBtn.Click += async (s, e) =>
+            _stageCloseBtn.Click += (s, e) =>
             {
                 if (_dockedPid <= 0) return;
                 bool skipConfirm = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
                 string label = _tiles.ContainsKey(_dockedHwnd) ? _tiles[_dockedHwnd].Label : ("PID " + _dockedPid);
-                await CloseOrKillInstanceAsync(_dockedPid, _dockedHwnd, label, skipConfirm);
+                AwaitUi(CloseOrKillInstanceAsync(_dockedPid, _dockedHwnd, label, skipConfirm));
             };
             _stageActionsPanel.Children.Add(_stageCloseBtn);
 
-            Grid.SetColumn(_stageActionsPanel, 1);
-            stageTop.Children.Add(_stageActionsPanel);
-
+            var stageTop = MakeHeaderGrid(stageInfo, _stageActionsPanel, new Thickness(2, 0, 2, 10));
             Grid.SetRow(stageTop, 0);
             stageGrid.Children.Add(stageTop);
 
@@ -561,7 +523,7 @@ namespace RoMulti
             Grid.SetRow(_stageHost, 1);
             stageGrid.Children.Add(_stageHost);
 
-            stageCard.Child = stageGrid;
+            var stageCard = CreateSurfaceCard(stageGrid, new Thickness(12), new Thickness(0));
             Grid.SetColumn(stageCard, 2);
             split.Children.Add(stageCard);
 
@@ -582,6 +544,7 @@ namespace RoMulti
             _stageWatchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
             _stageWatchTimer.Tick += (s, e) => PollDockedStageState();
 
+            UpdatePopOutButtonTooltip();
             UpdateStageToolbarState();
             return _windowsOverviewRoot;
         }
@@ -600,7 +563,6 @@ namespace RoMulti
         private void UpdateWindowGrid(List<RobloxInstanceInfo> scanned)
         {
             var active = new HashSet<IntPtr>();
-            var orderedHandles = new List<IntPtr>();
 
             foreach (var instance in scanned)
             {
@@ -609,7 +571,6 @@ namespace RoMulti
                 {
                     windowIndex++;
                     active.Add(window.Handle);
-                    orderedHandles.Add(window.Handle);
 
                     WindowTile tile;
                     if (!_tiles.TryGetValue(window.Handle, out tile))
@@ -752,11 +713,11 @@ namespace RoMulti
             tile.CloseButton.FontSize = 10.5;
             tile.CloseButton.FontWeight = FontWeights.SemiBold;
             tile.CloseButton.ToolTip = "Close / kill this Roblox instance (hold Shift to skip confirmation)";
-            tile.CloseButton.Click += async (s, e) =>
+            tile.CloseButton.Click += (s, e) =>
             {
                 e.Handled = true;
                 bool skipConfirm = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
-                await CloseOrKillInstanceAsync(tile.ProcessId, tile.Handle, tile.Label, skipConfirm);
+                AwaitUi(CloseOrKillInstanceAsync(tile.ProcessId, tile.Handle, tile.Label, skipConfirm));
             };
             cardActions.Children.Add(tile.CloseButton);
 
@@ -877,7 +838,6 @@ namespace RoMulti
                 {
                     _savedWindowStates[hwnd] = new SavedWindowState
                     {
-                        ProcessId = tile.ProcessId,
                         Bounds = origRect,
                         WasMaximized = wasMaximized
                     };
@@ -919,12 +879,174 @@ namespace RoMulti
             RefreshAllTileVisualStates();
         }
 
+        private UIElement BuildMainRestoreModeBar()
+        {
+            var box = new Border
+            {
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(0, 9, 0, 0),
+                Margin = new Thickness(0, 8, 0, 0)
+            };
+
+            var stack = new StackPanel();
+            stack.Children.Add(new TextBlock
+            {
+                Text = "Set Main / Pop Out mode",
+                FontSize = 11,
+                Foreground = TextSecondary,
+                Margin = new Thickness(2, 0, 2, 5)
+            });
+
+            var pill = new Border
+            {
+                Background = BgCanvas,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(2)
+            };
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var normalBtn = CreateSegmentOption("Normal", "MainRestoreModeGroup", !_mainRestoreFullscreen);
+            normalBtn.MinWidth = 0;
+            normalBtn.MinHeight = 25;
+            normalBtn.FontSize = 11.5;
+            normalBtn.Padding = new Thickness(6, 2, 6, 2);
+            normalBtn.ToolTip = "Restore Roblox as a normal resizable window (Screen Biasa)";
+            normalBtn.Checked += (s, e) =>
+            {
+                if (!_mainRestoreFullscreen) return;
+                _mainRestoreFullscreen = false;
+                SaveStringSetting("MainWindowRestoreMode", "Normal");
+                UpdatePopOutButtonTooltip();
+                Log("INFO", "Main / Pop Out mode set to Normal window.");
+            };
+            Grid.SetColumn(normalBtn, 0);
+            grid.Children.Add(normalBtn);
+
+            var fullBtn = CreateSegmentOption("Fullscreen", "MainRestoreModeGroup", _mainRestoreFullscreen);
+            fullBtn.MinWidth = 0;
+            fullBtn.MinHeight = 25;
+            fullBtn.FontSize = 11.5;
+            fullBtn.Padding = new Thickness(6, 2, 6, 2);
+            fullBtn.Margin = new Thickness(2, 0, 0, 0);
+            fullBtn.ToolTip = "Restore Roblox maximized to fill the whole screen (Fullscreen)";
+            fullBtn.Checked += (s, e) =>
+            {
+                if (_mainRestoreFullscreen) return;
+                _mainRestoreFullscreen = true;
+                SaveStringSetting("MainWindowRestoreMode", "Fullscreen");
+                UpdatePopOutButtonTooltip();
+                Log("INFO", "Main / Pop Out mode set to Fullscreen.");
+            };
+            Grid.SetColumn(fullBtn, 1);
+            grid.Children.Add(fullBtn);
+
+            pill.Child = grid;
+            stack.Children.Add(pill);
+            box.Child = stack;
+            return box;
+        }
+
+        private void UpdatePopOutButtonTooltip()
+        {
+            if (_stagePopOutBtn != null)
+            {
+                _stagePopOutBtn.ToolTip = _mainRestoreFullscreen
+                    ? "Undock and expand this Roblox window to Fullscreen"
+                    : "Undock and restore this Roblox window to Normal screen size";
+            }
+        }
+
+        private void CapturePreAfkWindowStateIfNormal(IntPtr hwnd, int pid)
+        {
+            if (hwnd == IntPtr.Zero || _preAfkWindowStates.ContainsKey(hwnd)) return;
+            SavedWindowState dockedOrig;
+            if (_savedWindowStates.TryGetValue(hwnd, out dockedOrig))
+            {
+                _preAfkWindowStates[hwnd] = new SavedWindowState
+                {
+                    Bounds = dockedOrig.Bounds,
+                    WasMaximized = dockedOrig.WasMaximized
+                };
+                return;
+            }
+            if (!IsWindowOwnedBy(hwnd, pid) || !NativeMethods.IsWindow(hwnd) || NativeMethods.IsIconic(hwnd)) return;
+
+            bool isMax = NativeMethods.IsZoomed(hwnd);
+            NativeMethods.RECT rect;
+            if (!NativeMethods.GetWindowRect(hwnd, out rect)) return;
+
+            int w = rect.Right - rect.Left;
+            int h = rect.Bottom - rect.Top;
+            if (isMax || (w >= 640 && h >= 420))
+            {
+                _preAfkWindowStates[hwnd] = new SavedWindowState
+                {
+                    Bounds = rect,
+                    WasMaximized = isMax
+                };
+            }
+        }
+
+        private void RestoreWindowToMainLayout(IntPtr hwnd, int pid, bool focusWindow)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindowOwnedBy(hwnd, pid) || !NativeMethods.IsWindow(hwnd))
+                return;
+
+            if (_dockedHwnd == hwnd)
+                ReleaseDockedStage(restoreBounds: false);
+
+            if (NativeMethods.IsIconic(hwnd))
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+
+            if (_mainRestoreFullscreen)
+            {
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MAXIMIZE);
+            }
+            else
+            {
+                if (NativeMethods.IsZoomed(hwnd))
+                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+
+                var area = System.Windows.Forms.Screen.FromHandle(hwnd).WorkingArea;
+                var workRect = new NativeMethods.RECT
+                {
+                    Left = area.Left,
+                    Top = area.Top,
+                    Right = area.Right,
+                    Bottom = area.Bottom
+                };
+
+                SavedWindowState saved;
+                bool hasSaved = _preAfkWindowStates.TryGetValue(hwnd, out saved) && !saved.WasMaximized;
+                NativeMethods.RECT savedBounds = hasSaved ? saved.Bounds : new NativeMethods.RECT();
+                var target = WindowStageLayout.ComputeNormalMainRect(workRect, hasSaved, savedBounds);
+
+                NativeMethods.SetWindowPos(
+                    hwnd,
+                    IntPtr.Zero,
+                    target.Left,
+                    target.Top,
+                    target.Right - target.Left,
+                    target.Bottom - target.Top,
+                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            }
+
+            if (focusWindow)
+                RobloxHandleEngine.FocusWindow(hwnd);
+        }
+
         private void PopOutDockedStage()
         {
             if (_dockedHwnd == IntPtr.Zero) return;
             IntPtr hwnd = _dockedHwnd;
-            ReleaseDockedStage(restoreBounds: true);
-            RobloxHandleEngine.FocusWindow(hwnd);
+            int pid = _dockedPid;
+            RestoreWindowToMainLayout(hwnd, pid, focusWindow: true);
         }
 
         private void JumpToWindowOnDesktop(WindowTile tile)
@@ -973,7 +1095,7 @@ namespace RoMulti
                             h,
                             NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
                         if (saved.WasMaximized)
-                            NativeMethods.ShowWindow(previous, 3 /* SW_MAXIMIZE */);
+                            NativeMethods.ShowWindow(previous, NativeMethods.SW_MAXIMIZE);
                     }
                 }
             }
@@ -1004,7 +1126,7 @@ namespace RoMulti
             if (restored > 0)
             {
                 Log("OK", "Woke " + restored + " minimized Roblox window(s) for live sidebar preview.");
-                var _ = RefreshAsync(allowAutoActions: false);
+                AwaitUi(RefreshAsync(allowAutoActions: false));
             }
             else
             {

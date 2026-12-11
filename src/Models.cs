@@ -67,27 +67,19 @@ namespace RoMulti
     public enum TileLayout
     {
         AutoGrid,
-        SideBySide,
-        Stacked
-    }
-
-    public sealed class SystemMemoryStats
-    {
-        public double TotalPhysicalGB { get; set; }
-        public double AvailablePhysicalGB { get; set; }
-        public uint MemoryLoadPercent { get; set; }
+        SideBySide
     }
 
     public sealed class AfkApplyResult
     {
-        public int ProcessId { get; set; }
         public InstanceRole Role { get; set; }
         public bool RamTrimmed { get; set; }
         public double BeforeWorkingSetMB { get; set; }
         public double AfterWorkingSetMB { get; set; }
-        public bool EcoQoSApplied { get; set; }
+        public bool CpuCapRequested { get; set; }
         public bool CpuCapApplied { get; set; }
-        public bool CoreAffinityApplied { get; set; }
+        public bool AffinityApplied { get; set; }
+        public bool EfficiencyApplied { get; set; }
         public bool AudioMuteUpdated { get; set; }
         public List<string> Warnings { get; set; }
 
@@ -133,18 +125,31 @@ namespace RoMulti
         private string _lastUptime;
         public event PropertyChangedEventHandler PropertyChanged;
         public int ProcessId { get; set; }
-        public string ProcessName { get; set; }
         public string Label { get; set; }
         public InstanceRole Role { get; set; }
         public bool IsAudioMuted { get; set; }
         public bool IsEcoMode { get; set; }
+        public InstanceAntiAfkMode AntiAfkModeOverride { get; set; }
+        public string AntiAfkDisplay
+        {
+            get
+            {
+                switch (AntiAfkModeOverride)
+                {
+                    case InstanceAntiAfkMode.ClickOnly: return "Click Only";
+                    case InstanceAntiAfkMode.Movement: return "Movement";
+                    case InstanceAntiAfkMode.Off: return "Off";
+                    default: return "Default";
+                }
+            }
+        }
+        public string ProfileDisplay { get; set; }
+        public string ProfileDetail { get; set; }
         public string WindowTitle { get; set; }
         public IntPtr WindowHandle { get; set; }
         public List<RobloxWindowInfo> Windows { get; private set; }
         public double MemoryMB { get; set; }
         public DateTime StartTime { get; set; }
-        public string ExePath { get; set; }
-        public string VersionTag { get; set; }
         public SingletonState State { get; set; }
         public List<RobloxHandleInfo> Handles { get; set; }
 
@@ -184,6 +189,18 @@ namespace RoMulti
                 Notify("AudioDisplay");
             }
 
+            if (ProfileDisplay != next.ProfileDisplay)
+            {
+                ProfileDisplay = next.ProfileDisplay;
+                Notify("ProfileDisplay");
+            }
+            ProfileDetail = next.ProfileDetail;
+            if (AntiAfkModeOverride != next.AntiAfkModeOverride)
+            {
+                AntiAfkModeOverride = next.AntiAfkModeOverride;
+                Notify("AntiAfkDisplay");
+            }
+
             string memoryText = MemoryDisplay;
             MemoryMB = next.MemoryMB;
             if (memoryText != MemoryDisplay) Notify("MemoryDisplay");
@@ -198,8 +215,6 @@ namespace RoMulti
             Windows = next.Windows;
             Handles = next.Handles;
             IsEcoMode = next.IsEcoMode;
-            ExePath = next.ExePath;
-            VersionTag = next.VersionTag;
             StartTime = next.StartTime;
             string uptime = UptimeDisplay;
             if (_lastUptime != uptime)
@@ -290,10 +305,8 @@ namespace RoMulti
 
     public sealed class UnlockResult
     {
-        public int ProcessId { get; set; }
         public int ClosedCount { get; set; }
         public List<string> ClosedHandleNames { get; set; }
-        public bool AccessDenied { get; set; }
         public string ErrorMessage { get; set; }
 
         public UnlockResult()

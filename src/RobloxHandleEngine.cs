@@ -100,8 +100,6 @@ namespace RoMulti
                         if (p.HasExited) continue;
 
                         int pid = p.Id;
-                        string exePath = scanHandleDetails ? TryGetProcessPath(p) : null;
-                        string versionTag = ExtractVersionTag(exePath);
                         DateTime startTime = DateTime.MinValue;
                         try { startTime = p.StartTime; } catch { }
 
@@ -127,14 +125,11 @@ namespace RoMulti
                         var info = new RobloxInstanceInfo
                         {
                             ProcessId = pid,
-                            ProcessName = p.ProcessName,
                             Label = string.IsNullOrWhiteSpace(label) ? ("PID " + pid) : label,
                             Role = role,
                             IsEcoMode = isLowPriority,
                             MemoryMB = memMb,
                             StartTime = startTime,
-                            ExePath = exePath,
-                            VersionTag = versionTag,
                             State = SingletonState.Unlocked
                         };
 
@@ -188,23 +183,35 @@ namespace RoMulti
                     info.IsAudioMuted = mutedPids.Contains(info.ProcessId);
             }
 
-            if (!scanHandleDetails) return ordered;
+            if (scanHandleDetails)
+                PopulateHandleDetails(ordered, restrictHandleScanPids, includeMutexInLockState);
 
-            // Single fast system handle snapshot filtered to target Roblox PIDs
+            return ordered;
+        }
+
+        public void PopulateHandleDetails(
+            List<RobloxInstanceInfo> instances,
+            ISet<int> restrictHandleScanPids,
+            bool includeMutexInLockState)
+        {
+            if (instances == null || instances.Count == 0) return;
+
             var pidSet = new HashSet<ulong>();
-            foreach (ulong pid in procMap.Keys)
+            foreach (var info in instances)
             {
-                if (restrictHandleScanPids == null || restrictHandleScanPids.Contains((int)pid))
-                    pidSet.Add(pid);
+                if (restrictHandleScanPids == null || restrictHandleScanPids.Contains(info.ProcessId))
+                    pidSet.Add((ulong)info.ProcessId);
             }
-            if (pidSet.Count == 0) return ordered;
+            if (pidSet.Count == 0) return;
 
             Dictionary<ulong, bool> accessDeniedMap;
             var handlesByPid = QueryHandlesForPids(pidSet, out accessDeniedMap, filterToRobloxKeywords: true);
 
-            foreach (var info in ordered)
+            foreach (var info in instances)
             {
                 ulong pidKey = (ulong)info.ProcessId;
+                if (!pidSet.Contains(pidKey)) continue;
+
                 bool denied;
                 if (accessDeniedMap.TryGetValue(pidKey, out denied) && denied)
                 {
@@ -231,17 +238,6 @@ namespace RoMulti
                         : SingletonState.Unlocked;
                 }
             }
-
-            return ordered;
-        }
-
-        public List<RobloxHandleInfo> ScanHandlesForPid(int pid, bool filterToRobloxKeywords)
-        {
-            var pids = new HashSet<ulong> { (ulong)pid };
-            Dictionary<ulong, bool> deniedMap;
-            var map = QueryHandlesForPids(pids, out deniedMap, filterToRobloxKeywords);
-            List<RobloxHandleInfo> list;
-            return map.TryGetValue((ulong)pid, out list) ? list : new List<RobloxHandleInfo>();
         }
 
         public UnlockResult UnlockInstance(int pid, bool closeSingletonEvent = true, bool closeSingletonMutex = true)
@@ -258,7 +254,7 @@ namespace RoMulti
                 .Where(t => !string.IsNullOrWhiteSpace(t))
                 .ToList();
 
-            var res = new UnlockResult { ProcessId = pid };
+            var res = new UnlockResult();
             if (tokenList.Count == 0) return res;
 
             IntPtr hProc = NativeMethods.OpenProcess(
@@ -269,8 +265,7 @@ namespace RoMulti
             if (hProc == IntPtr.Zero)
             {
                 int err = Marshal.GetLastWin32Error();
-                res.AccessDenied = (err == 5);
-                res.ErrorMessage = res.AccessDenied
+                res.ErrorMessage = err == 5
                     ? "Access denied opening PID " + pid + ". Try running RoMulti as Administrator."
                     : "OpenProcess failed (Win32 error " + err + ").";
                 return res;
@@ -704,20 +699,15 @@ namespace RoMulti
             int n = valid.Count;
             int cols, rows;
 
-            switch (layout)
+            if (layout == TileLayout.SideBySide)
             {
-                case TileLayout.SideBySide:
-                    cols = n;
-                    rows = 1;
-                    break;
-                case TileLayout.Stacked:
-                    cols = 1;
-                    rows = n;
-                    break;
-                default:
-                    cols = (int)Math.Ceiling(Math.Sqrt(n));
-                    rows = (int)Math.Ceiling((double)n / cols);
-                    break;
+                cols = n;
+                rows = 1;
+            }
+            else
+            {
+                cols = (int)Math.Ceiling(Math.Sqrt(n));
+                rows = (int)Math.Ceiling((double)n / cols);
             }
 
             int cellW = area.Width / Math.Max(1, cols);
@@ -745,6 +735,18 @@ namespace RoMulti
 
         public static string FindLatestRobloxPlayerExe()
         {
+            // Priority 1: Match an already-running RobloxPlayerBeta.exe path so multi-instance
+            // never triggers a Roblox channel/version mismatch installer loop.
+            string runningPath = TryFindRunningRobloxExePath();
+            if (!string.IsNullOrEmpty(runningPath))
+                return runningPath;
+
+            // Priority 2: Use the active Roblox protocol handler registered in Windows Registry.
+            string registeredPath = TryFindRegisteredRobloxExePath();
+            if (!string.IsNullOrEmpty(registeredPath))
+                return registeredPath;
+
+            // Priority 3: Fallback to newest version-* folder on disk.
             var searchRoots = new[]
             {
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Roblox", "Versions"),
@@ -778,8 +780,76 @@ namespace RoMulti
             return bestPath;
         }
 
-        public static bool LaunchNewRobloxClient(out string message)
+        private static string TryFindRunningRobloxExePath()
         {
+            try
+            {
+                Process[] procs = Process.GetProcessesByName("RobloxPlayerBeta");
+                try
+                {
+                    foreach (Process p in procs)
+                    {
+                        try
+                        {
+                            if (p.HasExited) continue;
+                            string exe = TryGetProcessPath(p);
+                            if (!string.IsNullOrEmpty(exe) &&
+                                exe.EndsWith("RobloxPlayerBeta.exe", StringComparison.OrdinalIgnoreCase) &&
+                                File.Exists(exe))
+                            {
+                                return exe;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                finally
+                {
+                    foreach (Process p in procs) p.Dispose();
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static string TryFindRegisteredRobloxExePath()
+        {
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\roblox-player\shell\open\command"))
+                {
+                    string cmd = key == null ? null : key.GetValue(null) as string;
+                    string exe = ParseRegisteredCommandPath(cmd);
+                    if (!string.IsNullOrEmpty(exe) &&
+                        exe.EndsWith("RobloxPlayerBeta.exe", StringComparison.OrdinalIgnoreCase) &&
+                        File.Exists(exe))
+                    {
+                        return exe;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        internal static string ParseRegisteredCommandPath(string command)
+        {
+            if (string.IsNullOrWhiteSpace(command)) return null;
+            string trimmed = command.Trim();
+            if (trimmed.StartsWith("\"", StringComparison.Ordinal))
+            {
+                int endQuote = trimmed.IndexOf('"', 1);
+                if (endQuote > 1)
+                    return trimmed.Substring(1, endQuote - 1);
+            }
+            int space = trimmed.IndexOf(' ');
+            return space > 0 ? trimmed.Substring(0, space) : trimmed;
+        }
+
+        public static bool LaunchNewRobloxClient(out string message, out int pid, out DateTime startTime)
+        {
+            pid = 0;
+            startTime = DateTime.MinValue;
             string exe = FindLatestRobloxPlayerExe();
             if (string.IsNullOrEmpty(exe))
             {
@@ -796,7 +866,16 @@ namespace RoMulti
                     WorkingDirectory = Path.GetDirectoryName(exe),
                     UseShellExecute = true
                 };
-                Process.Start(psi);
+                using (var process = Process.Start(psi))
+                {
+                    if (process != null)
+                    {
+                        pid = process.Id;
+                        try { startTime = process.StartTime.ToUniversalTime(); }
+                        catch (InvalidOperationException) { }
+                        catch (System.ComponentModel.Win32Exception) { }
+                    }
+                }
                 message = "Launched " + Path.GetFileName(Path.GetDirectoryName(exe)) + "\\RobloxPlayerBeta.exe";
                 return true;
             }
@@ -807,12 +886,7 @@ namespace RoMulti
             }
         }
 
-        public static bool KillProcess(int pid, out string error)
-        {
-            return CloseOrKillProcess(pid, IntPtr.Zero, out error);
-        }
-
-        public static bool CloseOrKillProcess(int pid, IntPtr hwnd, out string error)
+        public static bool CloseOrKillProcess(int pid, out string error)
         {
             error = null;
             try
@@ -868,20 +942,6 @@ namespace RoMulti
             finally
             {
                 NativeMethods.CloseHandle(h);
-            }
-        }
-
-        private static string ExtractVersionTag(string exePath)
-        {
-            if (string.IsNullOrEmpty(exePath)) return "-";
-            try
-            {
-                string dir = Path.GetFileName(Path.GetDirectoryName(exePath));
-                return string.IsNullOrEmpty(dir) ? "-" : dir;
-            }
-            catch
-            {
-                return "-";
             }
         }
     }

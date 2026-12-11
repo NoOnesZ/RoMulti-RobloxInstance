@@ -168,6 +168,52 @@ namespace RoMulti
             return placement;
         }
 
+        public static NativeMethods.RECT ComputeNormalMainRect(
+            NativeMethods.RECT workArea,
+            bool hasSavedBounds,
+            NativeMethods.RECT savedBounds)
+        {
+            int waW = Math.Max(1, workArea.Right - workArea.Left);
+            int waH = Math.Max(1, workArea.Bottom - workArea.Top);
+
+            if (hasSavedBounds)
+            {
+                int sw = savedBounds.Right - savedBounds.Left;
+                int sh = savedBounds.Bottom - savedBounds.Top;
+                // Only reuse saved bounds if they look like a real normal window (not a tiny AFK compact window).
+                if (sw >= 640 && sh >= 420)
+                {
+                    int clampedW = Math.Min(sw, waW);
+                    int clampedH = Math.Min(sh, waH);
+                    int left = Math.Max(workArea.Left, Math.Min(savedBounds.Left, workArea.Right - clampedW));
+                    int top = Math.Max(workArea.Top, Math.Min(savedBounds.Top, workArea.Bottom - clampedH));
+                    return new NativeMethods.RECT
+                    {
+                        Left = left,
+                        Top = top,
+                        Right = left + clampedW,
+                        Bottom = top + clampedH
+                    };
+                }
+            }
+
+            // Clean default normal window size (1280x720 or 85% of smaller laptop screen), centered.
+            int defW = Math.Min(1280, (int)Math.Round(waW * 0.85));
+            int defH = Math.Min(720, (int)Math.Round(waH * 0.85));
+            defW = Math.Min(waW, Math.Max(640, defW));
+            defH = Math.Min(waH, Math.Max(420, defH));
+
+            int cx = workArea.Left + (waW - defW) / 2;
+            int cy = workArea.Top + (waH - defH) / 2;
+            return new NativeMethods.RECT
+            {
+                Left = cx,
+                Top = cy,
+                Right = cx + defW,
+                Bottom = cy + defH
+            };
+        }
+
         private static int ClampInset(int value)
         {
             if (value < 0) return 0;
