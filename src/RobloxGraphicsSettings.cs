@@ -1,7 +1,8 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
+using System.Xml;
 using System.Threading.Tasks;
 
 namespace RoMulti
@@ -10,7 +11,6 @@ namespace RoMulti
     {
         private static readonly object SwapLock = new object();
         private static int _activeLowSpecLaunches;
-        private static string _savedMainXmlContent;
 
         public static string GetSettingsXmlPath()
         {
@@ -25,127 +25,217 @@ namespace RoMulti
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Roblox",
-                "GlobalBasicSettings_13.romulti-main.bak");
+                "GlobalBasicSettings_13.romulti-pending.bak");
         }
+
+        private static readonly string[] PresetNames =
+            { "FramerateCap", "GraphicsQualityLevel", "SavedQualityLevel", "ReducedMotion" };
+        private static readonly string[] PresetTypes = { "int", "int", "token", "bool" };
 
         public static string ApplyLowSpecPresetXml(string xml, int fpsCap)
         {
             if (string.IsNullOrEmpty(xml)) return xml;
-            int clampedFps = Math.Max(30, Math.Min(240, fpsCap));
-
-            string updated = xml;
-            updated = ReplaceOrInsertProperty(updated, "int", "FramerateCap", clampedFps.ToString());
-            updated = ReplaceOrInsertProperty(updated, "int", "GraphicsQualityLevel", "1");
-            updated = ReplaceOrInsertProperty(updated, "token", "SavedQualityLevel", "1");
-            updated = ReplaceOrInsertProperty(updated, "bool", "ReducedMotion", "true");
-            return updated;
+            XmlDocument document = ParseSettings(xml);
+            XmlNode properties = GetProperties(document);
+            string[] values = { Math.Max(30, Math.Min(240, fpsCap)).ToString(), "1", "1", "true" };
+            for (int i = 0; i < PresetNames.Length; i++)
+            {
+                XmlElement property = GetProperty(properties, PresetNames[i]);
+                if (property == null)
+                {
+                    property = document.CreateElement(PresetTypes[i]);
+                    property.SetAttribute("name", PresetNames[i]);
+                    properties.AppendChild(property);
+                }
+                property.InnerText = values[i];
+            }
+            return document.OuterXml;
         }
 
-        private static string ReplaceOrInsertProperty(string xml, string tag, string name, string value)
+        internal static string RestorePresetProperties(string current, string original, int fpsCap)
         {
-            string pattern = "(<" + tag + "\\s+name=\"" + Regex.Escape(name) + "\">)([^<]*)(</" + tag + ">)";
-            if (Regex.IsMatch(xml, pattern, RegexOptions.IgnoreCase))
+            XmlDocument document = ParseSettings(current);
+            XmlNode currentProperties = GetProperties(document);
+            XmlNode originalProperties = GetProperties(ParseSettings(original));
+            XmlNode presetProperties = GetProperties(ParseSettings(ApplyLowSpecPresetXml(original, fpsCap)));
+            bool changed = false;
+
+            foreach (string name in PresetNames)
             {
-                return Regex.Replace(xml, pattern, "${1}" + value + "${3}", RegexOptions.IgnoreCase);
+                XmlElement entry = GetProperty(currentProperties, name);
+                XmlElement applied = GetProperty(presetProperties, name);
+                if (entry == null || entry.Name != applied.Name || entry.InnerText.Trim() != applied.InnerText.Trim())
+                    continue;
+
+                XmlElement baseline = GetProperty(originalProperties, name);
+                if (baseline == null)
+                    currentProperties.RemoveChild(entry);
+                else if (baseline.Name == entry.Name && baseline.InnerText == entry.InnerText)
+                    continue;
+                else
+                    currentProperties.ReplaceChild(document.ImportNode(baseline, true), entry);
+                changed = true;
             }
 
-            // Insert cleanly inside <Properties> if missing
-            int idx = xml.IndexOf("<Properties>", StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                int insertPos = idx + "<Properties>".Length;
-                string line = "\r\n\t\t\t<" + tag + " name=\"" + name + "\">" + value + "</" + tag + ">";
-                return xml.Insert(insertPos, line);
-            }
-            return xml;
+            return changed ? document.OuterXml : current;
+        }
+
+        private static XmlDocument ParseSettings(string xml)
+        {
+            var document = new XmlDocument { PreserveWhitespace = true, XmlResolver = null };
+            using (var text = new StringReader(xml))
+            using (var reader = XmlReader.Create(text, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit }))
+                document.Load(reader);
+            return document;
+        }
+
+        private static XmlNode GetProperties(XmlDocument document)
+        {
+            XmlNode properties = document.SelectSingleNode("//Item[@class='UserGameSettings']/Properties")
+                ?? document.SelectSingleNode("//Item/Properties");
+            if (properties == null) throw new InvalidDataException("Roblox graphics properties were not found.");
+            return properties;
+        }
+
+        private static XmlElement GetProperty(XmlNode properties, string name)
+        {
+            return properties.SelectSingleNode("*[@name='" + name + "']") as XmlElement;
         }
 
         public static bool BeginTemporaryLowSpecLaunch(int fpsCap, out string note)
         {
             note = null;
-            string path = GetSettingsXmlPath();
-            if (!File.Exists(path))
-            {
-                note = "Roblox GlobalBasicSettings_13.xml not found yet; launching normally.";
-                return false;
-            }
-
             lock (SwapLock)
             {
                 try
                 {
-                    if (_activeLowSpecLaunches == 0)
+                    string path = GetSettingsXmlPath();
+                    if (!File.Exists(path))
                     {
-                        string original = File.ReadAllText(path, Encoding.UTF8);
-                        _savedMainXmlContent = original;
-                        try
-                        {
-                            string backupPath = GetBackupXmlPath();
-                            if (!File.Exists(backupPath))
-                                File.WriteAllText(backupPath, original, new UTF8Encoding(false));
-                        }
-                        catch { }
+                        note = "Roblox graphics settings do not exist yet. Using the current defaults.";
+                        return false;
                     }
 
-                    string lowSpec = ApplyLowSpecPresetXml(_savedMainXmlContent, fpsCap);
-                    File.WriteAllText(path, lowSpec, new UTF8Encoding(false));
+                    if (_activeLowSpecLaunches == 0)
+                    {
+                        RestorePendingLocked();
+                        string original = File.ReadAllText(path, Encoding.UTF8);
+                        string preset = ApplyLowSpecPresetXml(original, fpsCap);
+                        if (string.Equals(original, preset, StringComparison.Ordinal)) return false;
+
+                        WriteAtomically(GetBackupXmlPath(), Math.Max(30, Math.Min(240, fpsCap)) + ":" +
+                            Fingerprint(preset) + "\n" + original);
+                        WriteAtomically(path, preset);
+                    }
+
                     _activeLowSpecLaunches++;
                     return true;
                 }
                 catch (Exception ex)
                 {
-                    note = "Could not apply low-spec XML preset: " + ex.Message;
+                    note = "Could not apply the temporary graphics preset: " + ex.Message;
                     return false;
                 }
             }
         }
 
-        public static void ScheduleRestoreAfterLaunch(int delayMs)
+        public static void ScheduleRestoreAfterLaunch(int delayMs, Action<string> reportFailure)
         {
             int waitMs = Math.Max(2000, Math.Min(15000, delayMs));
-            Task.Run(async () =>
+            Task.Delay(waitMs).ContinueWith(_ =>
             {
-                await Task.Delay(waitMs);
-                EndTemporaryLowSpecLaunch();
+                string error = EndTemporaryLowSpecLaunch();
+                if (error != null) reportFailure(error);
             });
         }
 
-        public static void EndTemporaryLowSpecLaunch()
+        public static string EndTemporaryLowSpecLaunch()
         {
             lock (SwapLock)
             {
-                if (_activeLowSpecLaunches <= 0) return;
-                _activeLowSpecLaunches--;
-                if (_activeLowSpecLaunches > 0) return;
-
-                RestoreOriginalNowLocked();
+                if (_activeLowSpecLaunches > 0) _activeLowSpecLaunches--;
+                return _activeLowSpecLaunches == 0 ? TryRestorePendingLocked() : null;
             }
         }
 
-        public static void RestoreIfPendingOnExit()
+        public static string RestorePendingPreset(bool closing = false)
         {
             lock (SwapLock)
             {
-                if (_activeLowSpecLaunches <= 0) return;
-                _activeLowSpecLaunches = 0;
-                RestoreOriginalNowLocked();
+                if (closing) _activeLowSpecLaunches = 0;
+                return _activeLowSpecLaunches == 0 ? TryRestorePendingLocked() : null;
             }
         }
 
-        private static void RestoreOriginalNowLocked()
+        private static string TryRestorePendingLocked()
         {
             try
             {
-                string path = GetSettingsXmlPath();
-                if (!string.IsNullOrEmpty(_savedMainXmlContent) && Directory.Exists(Path.GetDirectoryName(path)))
-                {
-                    File.WriteAllText(path, _savedMainXmlContent, new UTF8Encoding(false));
-                }
+                RestorePendingLocked();
+                return null;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                return "Could not restore the temporary Roblox graphics preset: " + ex.Message;
+            }
+        }
+
+        private static void RestorePendingLocked()
+        {
+            string backup = GetBackupXmlPath();
+            if (!File.Exists(backup)) return;
+
+            string recovery = File.ReadAllText(backup, Encoding.UTF8);
+            int separator = recovery.IndexOf('\n');
+            if (separator < 0) throw new InvalidDataException("Invalid graphics recovery file.");
+            string header = recovery.Substring(0, separator);
+            int fpsCap = 30;
+            int colon = header.IndexOf(':');
+            if (colon >= 0)
+            {
+                if (!int.TryParse(header.Substring(0, colon), out fpsCap) || fpsCap < 30 || fpsCap > 240)
+                    throw new InvalidDataException("Invalid graphics preset in recovery file.");
+                header = header.Substring(colon + 1);
+            }
+            if (header.Length != 64) throw new InvalidDataException("Invalid graphics recovery fingerprint.");
+
+            string path = GetSettingsXmlPath();
+            if (!File.Exists(path))
+                throw new FileNotFoundException("Roblox graphics settings are missing.", path);
+
+            string current = File.ReadAllText(path, Encoding.UTF8);
+            string original = recovery.Substring(separator + 1);
+            string restored = Fingerprint(current) == header
+                ? original
+                : RestorePresetProperties(current, original, fpsCap);
+            if (!string.Equals(current, restored, StringComparison.Ordinal))
+            {
+                if (!string.Equals(File.ReadAllText(path, Encoding.UTF8), current, StringComparison.Ordinal))
+                    throw new IOException("Roblox rewrote the settings during recovery.");
+                WriteAtomically(path, restored);
+            }
+
+            File.Delete(backup);
+        }
+
+        private static string Fingerprint(string content)
+        {
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(content))).Replace("-", "");
+        }
+
+        private static void WriteAtomically(string path, string content)
+        {
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, content, new UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(temporary, path, null);
+                else File.Move(temporary, path);
+            }
             finally
             {
-                _savedMainXmlContent = null;
+                if (File.Exists(temporary)) File.Delete(temporary);
             }
         }
     }

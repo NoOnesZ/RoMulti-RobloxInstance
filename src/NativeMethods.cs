@@ -6,10 +6,6 @@ namespace RoMulti
 {
     internal static class NativeMethods
     {
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        internal static extern bool DestroyIcon(IntPtr icon);
-
         public const uint PROCESS_TERMINATE = 0x0001;
         public const uint PROCESS_DUP_HANDLE = 0x0040;
         public const uint PROCESS_SET_QUOTA = 0x0100;
@@ -25,6 +21,7 @@ namespace RoMulti
         public const uint STATUS_SUCCESS = 0x00000000;
         public const uint STATUS_INFO_LENGTH_MISMATCH = 0xC0000004;
 
+        public const int SW_MAXIMIZE = 3;
         public const int SW_SHOWNOACTIVATE = 4;
         public const int SW_SHOW = 5;
         public const int SW_MINIMIZE = 6;
@@ -32,7 +29,6 @@ namespace RoMulti
         public const int SW_RESTORE = 9;
 
         public static readonly IntPtr HWND_TOP = IntPtr.Zero;
-        public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
 
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
@@ -42,13 +38,7 @@ namespace RoMulti
         public const uint SWP_SHOWWINDOW = 0x0040;
         public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
-        public const int WM_CLOSE = 0x0010;
         public const int WM_EXITSIZEMOVE = 0x0232;
-
-        public const uint PW_CLIENTONLY = 0x00000001;
-        public const uint PW_RENDERFULLCONTENT = 0x00000002;
-
-        public const uint WM_MOUSEMOVE = 0x0200;
 
         public const uint INPUT_MOUSE = 0;
         public const uint INPUT_KEYBOARD = 1;
@@ -79,7 +69,6 @@ namespace RoMulti
         public const uint GW_OWNER = 4;
         public const uint DWM_TNP_RECTDESTINATION = 0x00000001;
         public const uint DWM_TNP_RECTSOURCE = 0x00000002;
-        public const uint DWM_TNP_OPACITY = 0x00000004;
         public const uint DWM_TNP_VISIBLE = 0x00000008;
         public const uint DWM_TNP_SOURCECLIENTAREAONLY = 0x00000010;
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
@@ -324,6 +313,16 @@ namespace RoMulti
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr OpenJobObject(uint access, bool inheritHandle, string name);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool inJob);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetProcessTimes(
+            IntPtr process, out long creationTime, out long exitTime, out long kernelTime, out long userTime);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
 
@@ -340,6 +339,14 @@ namespace RoMulti
         [DllImport("psapi.dll", SetLastError = true)]
         public static extern bool EmptyWorkingSet(IntPtr hProcess);
 
+        public const uint GW_HWNDNEXT = 2;
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_LAYERED = 0x00080000;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetTopWindow(IntPtr hwnd);
+
         [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
@@ -348,6 +355,15 @@ namespace RoMulti
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+
+        public static bool IsMouseTransparentLayeredWindow(IntPtr hwnd)
+        {
+            const int mouseTransparentLayer = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+            return (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & mouseTransparentLayer) == mouseTransparentLayer;
+        }
 
         [DllImport("user32.dll")]
         public static extern bool IsZoomed(IntPtr hwnd);
@@ -375,6 +391,9 @@ namespace RoMulti
 
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
@@ -405,12 +424,6 @@ namespace RoMulti
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
         public static extern bool GetCursorPos(out POINT lpPoint);

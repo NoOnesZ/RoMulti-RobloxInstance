@@ -23,6 +23,8 @@ namespace RoMulti
         private static readonly SolidColorBrush ActionBlue = MakeColorBrush("#2563EB");
 
         private readonly List<ThemeColor> _themeColors = new List<ThemeColor>();
+        private ControlTemplate _modernSwitchTemplate;
+        private Style _segmentOptionStyle;
         private readonly SolidColorBrush BgCanvas;
         private readonly SolidColorBrush BgSurface;
         private readonly SolidColorBrush BgElevated;
@@ -95,122 +97,81 @@ namespace RoMulti
 
         private static bool ReadDarkTheme()
         {
+            return !string.Equals(ReadStringSetting("Theme", "Dark"), "Light", StringComparison.Ordinal);
+        }
+
+        private static object ReadRegValue(string name)
+        {
             try
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(ThemeRegistryPath))
-                    return key == null || !string.Equals(key.GetValue("Theme") as string, "Light", StringComparison.Ordinal);
+                    return key == null ? null : key.GetValue(name);
             }
-            catch (IOException) { return true; }
-            catch (UnauthorizedAccessException) { return true; }
-            catch (SecurityException) { return true; }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (SecurityException) { return null; }
+        }
+
+        private void SaveRegValue(string name, object value, RegistryValueKind kind)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(ThemeRegistryPath))
+                    key.SetValue(name, value, kind);
+            }
+            catch (IOException) { Log("WARN", "Could not save setting: " + name); }
+            catch (UnauthorizedAccessException) { Log("WARN", "Could not save setting: " + name); }
+            catch (SecurityException) { Log("WARN", "Could not save setting: " + name); }
         }
 
         private static bool ReadBoolSetting(string name, bool defaultValue)
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(ThemeRegistryPath))
-                {
-                    if (key == null) return defaultValue;
-                    object val = key.GetValue(name);
-                    if (val is int) return ((int)val) != 0;
-                    var str = val as string;
-                    if (string.Equals(str, "1", StringComparison.Ordinal) ||
-                        string.Equals(str, "true", StringComparison.OrdinalIgnoreCase))
-                        return true;
-                    if (string.Equals(str, "0", StringComparison.Ordinal) ||
-                        string.Equals(str, "false", StringComparison.OrdinalIgnoreCase))
-                        return false;
-                    return defaultValue;
-                }
-            }
-            catch (IOException) { return defaultValue; }
-            catch (UnauthorizedAccessException) { return defaultValue; }
-            catch (SecurityException) { return defaultValue; }
+            object val = ReadRegValue(name);
+            if (val is int) return ((int)val) != 0;
+            var str = val as string;
+            if (string.Equals(str, "1", StringComparison.Ordinal) ||
+                string.Equals(str, "true", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (string.Equals(str, "0", StringComparison.Ordinal) ||
+                string.Equals(str, "false", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return defaultValue;
         }
 
         private void SaveBoolSetting(string name, bool value)
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.CreateSubKey(ThemeRegistryPath))
-                    key.SetValue(name, value ? 1 : 0, RegistryValueKind.DWord);
-            }
-            catch (IOException) { Log("WARN", "Could not save setting: " + name); }
-            catch (UnauthorizedAccessException) { Log("WARN", "Could not save setting: " + name); }
-            catch (SecurityException) { Log("WARN", "Could not save setting: " + name); }
+            SaveRegValue(name, value ? 1 : 0, RegistryValueKind.DWord);
         }
 
         private static string ReadStringSetting(string name, string defaultValue)
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(ThemeRegistryPath))
-                {
-                    var val = key == null ? null : key.GetValue(name) as string;
-                    return string.IsNullOrEmpty(val) ? defaultValue : val;
-                }
-            }
-            catch (IOException) { return defaultValue; }
-            catch (UnauthorizedAccessException) { return defaultValue; }
-            catch (SecurityException) { return defaultValue; }
+            var val = ReadRegValue(name) as string;
+            return string.IsNullOrEmpty(val) ? defaultValue : val;
         }
 
         private void SaveStringSetting(string name, string value)
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.CreateSubKey(ThemeRegistryPath))
-                    key.SetValue(name, value ?? "", RegistryValueKind.String);
-            }
-            catch (IOException) { Log("WARN", "Could not save setting: " + name); }
-            catch (UnauthorizedAccessException) { Log("WARN", "Could not save setting: " + name); }
-            catch (SecurityException) { Log("WARN", "Could not save setting: " + name); }
+            SaveRegValue(name, value ?? "", RegistryValueKind.String);
         }
 
         private static int ReadIntSetting(string name, int defaultValue)
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(ThemeRegistryPath))
-                {
-                    if (key == null) return defaultValue;
-                    object val = key.GetValue(name);
-                    if (val is int) return (int)val;
-                    int parsed;
-                    if (val is string && int.TryParse((string)val, out parsed)) return parsed;
-                    return defaultValue;
-                }
-            }
-            catch (IOException) { return defaultValue; }
-            catch (UnauthorizedAccessException) { return defaultValue; }
-            catch (SecurityException) { return defaultValue; }
+            object val = ReadRegValue(name);
+            if (val is int) return (int)val;
+            int parsed;
+            return (val is string && int.TryParse((string)val, out parsed)) ? parsed : defaultValue;
         }
 
         private void SaveIntSetting(string name, int value)
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.CreateSubKey(ThemeRegistryPath))
-                    key.SetValue(name, value, RegistryValueKind.DWord);
-            }
-            catch (IOException) { Log("WARN", "Could not save setting: " + name); }
-            catch (UnauthorizedAccessException) { Log("WARN", "Could not save setting: " + name); }
-            catch (SecurityException) { Log("WARN", "Could not save setting: " + name); }
+            SaveRegValue(name, value, RegistryValueKind.DWord);
         }
 
         private void ChangeTheme(bool dark)
         {
             if (_darkTheme == dark) return;
             ApplyTheme(dark);
-            try
-            {
-                using (var key = Registry.CurrentUser.CreateSubKey(ThemeRegistryPath))
-                    key.SetValue("Theme", dark ? "Dark" : "Light", RegistryValueKind.String);
-            }
-            catch (IOException) { Log("WARN", "Could not save the theme preference."); }
-            catch (UnauthorizedAccessException) { Log("WARN", "Could not save the theme preference."); }
-            catch (SecurityException) { Log("WARN", "Could not save the theme preference."); }
+            SaveStringSetting("Theme", dark ? "Dark" : "Light");
         }
 
         private void RegisterGlobalDesktopStyles()
@@ -298,7 +259,52 @@ namespace RoMulti
 
         private ToggleButton CreateModernSwitch(string label, bool isChecked, string tooltip)
         {
-            var tb = new ToggleButton
+            if (_modernSwitchTemplate == null)
+            {
+                var tpl = new ControlTemplate(typeof(ToggleButton));
+                var row = new FrameworkElementFactory(typeof(StackPanel));
+                row.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+                row.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+
+                var track = new FrameworkElementFactory(typeof(Border));
+                track.Name = "SwitchTrack";
+                track.SetValue(FrameworkElement.WidthProperty, 32.0);
+                track.SetValue(FrameworkElement.HeightProperty, 18.0);
+                track.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
+                track.SetValue(Border.BackgroundProperty, BgElevated);
+                track.SetValue(Border.BorderBrushProperty, BorderSubtle);
+                track.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+                track.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+                track.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 8, 0));
+
+                var knob = new FrameworkElementFactory(typeof(Border));
+                knob.Name = "SwitchKnob";
+                knob.SetValue(FrameworkElement.WidthProperty, 12.0);
+                knob.SetValue(FrameworkElement.HeightProperty, 12.0);
+                knob.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+                knob.SetValue(Border.BackgroundProperty, TextSecondary);
+                knob.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
+                knob.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+                knob.SetValue(FrameworkElement.MarginProperty, new Thickness(2, 0, 2, 0));
+                track.AppendChild(knob);
+
+                var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+                cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+
+                row.AppendChild(track);
+                row.AppendChild(cp);
+                tpl.VisualTree = row;
+
+                var checkedTrig = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
+                checkedTrig.Setters.Add(new Setter(Border.BackgroundProperty, ActionBlue, "SwitchTrack"));
+                checkedTrig.Setters.Add(new Setter(Border.BorderBrushProperty, ActionBlue, "SwitchTrack"));
+                checkedTrig.Setters.Add(new Setter(Border.BackgroundProperty, Brushes.White, "SwitchKnob"));
+                checkedTrig.Setters.Add(new Setter(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right, "SwitchKnob"));
+                tpl.Triggers.Add(checkedTrig);
+                _modernSwitchTemplate = tpl;
+            }
+
+            return new ToggleButton
             {
                 Content = label,
                 IsChecked = isChecked,
@@ -307,52 +313,120 @@ namespace RoMulti
                 FontWeight = FontWeights.Medium,
                 Cursor = Cursors.Hand,
                 VerticalAlignment = VerticalAlignment.Center,
-                ToolTip = tooltip
+                ToolTip = tooltip,
+                Template = _modernSwitchTemplate
+            };
+        }
+
+        private static Grid MakeHeaderGrid(UIElement left, UIElement right, Thickness margin)
+        {
+            var g = new Grid { Margin = margin };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(left, 0);
+            Grid.SetColumn(right, 1);
+            g.Children.Add(left);
+            g.Children.Add(right);
+            return g;
+        }
+
+        private static Grid MakeEqualPairGrid(UIElement left, UIElement right, double gap, Thickness margin)
+        {
+            var g = new Grid { Margin = margin };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(gap) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(left, 0);
+            Grid.SetColumn(right, 2);
+            g.Children.Add(left);
+            g.Children.Add(right);
+            return g;
+        }
+
+        private Border CreateSurfaceCard(UIElement child, Thickness padding, Thickness margin)
+        {
+            return new Border
+            {
+                Background = BgSurface,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = padding,
+                Margin = margin,
+                Child = child
+            };
+        }
+
+        private ToggleButton AddSwitchSetting(
+            Panel host,
+            string label,
+            string regKey,
+            bool defaultValue,
+            string tooltip,
+            string onLog,
+            string offLog,
+            Thickness margin,
+            Action<bool> onChanged)
+        {
+            var tb = CreateModernSwitch(label, ReadBoolSetting(regKey, defaultValue), tooltip);
+            tb.Margin = margin;
+            tb.Checked += (s, e) =>
+            {
+                SaveBoolSetting(regKey, true);
+                if (!string.IsNullOrEmpty(onLog)) Log("INFO", onLog);
+                if (onChanged != null) onChanged(true);
+            };
+            tb.Unchecked += (s, e) =>
+            {
+                SaveBoolSetting(regKey, false);
+                if (!string.IsNullOrEmpty(offLog)) Log("INFO", offLog);
+                if (onChanged != null) onChanged(false);
+            };
+            host.Children.Add(tb);
+            return tb;
+        }
+
+        private Border CreateDivider(double top, double bottom)
+        {
+            return new Border
+            {
+                Height = 1,
+                Background = BorderSubtle,
+                Opacity = 0.6,
+                Margin = new Thickness(0, top, 0, bottom)
+            };
+        }
+
+        private Popup BuildPopupCard(UIElement target, StackPanel content)
+        {
+            var card = new Border
+            {
+                Background = BgSurface,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(14),
+                Margin = new Thickness(6),
+                Effect = new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    Color = Colors.Black,
+                    Opacity = 0.35,
+                    BlurRadius = 18,
+                    ShadowDepth = 4
+                },
+                Child = content
             };
 
-            var tpl = new ControlTemplate(typeof(ToggleButton));
-            var row = new FrameworkElementFactory(typeof(StackPanel));
-            row.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
-            row.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-
-            var track = new FrameworkElementFactory(typeof(Border));
-            track.Name = "SwitchTrack";
-            track.SetValue(FrameworkElement.WidthProperty, 32.0);
-            track.SetValue(FrameworkElement.HeightProperty, 18.0);
-            track.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
-            track.SetValue(Border.BackgroundProperty, BgElevated);
-            track.SetValue(Border.BorderBrushProperty, BorderSubtle);
-            track.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-            track.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-            track.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 8, 0));
-
-            var knob = new FrameworkElementFactory(typeof(Border));
-            knob.Name = "SwitchKnob";
-            knob.SetValue(FrameworkElement.WidthProperty, 12.0);
-            knob.SetValue(FrameworkElement.HeightProperty, 12.0);
-            knob.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-            knob.SetValue(Border.BackgroundProperty, TextSecondary);
-            knob.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
-            knob.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-            knob.SetValue(FrameworkElement.MarginProperty, new Thickness(2, 0, 2, 0));
-            track.AppendChild(knob);
-
-            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
-            cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-
-            row.AppendChild(track);
-            row.AppendChild(cp);
-            tpl.VisualTree = row;
-
-            var checkedTrig = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
-            checkedTrig.Setters.Add(new Setter(Border.BackgroundProperty, ActionBlue, "SwitchTrack"));
-            checkedTrig.Setters.Add(new Setter(Border.BorderBrushProperty, ActionBlue, "SwitchTrack"));
-            checkedTrig.Setters.Add(new Setter(Border.BackgroundProperty, Brushes.White, "SwitchKnob"));
-            checkedTrig.Setters.Add(new Setter(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right, "SwitchKnob"));
-            tpl.Triggers.Add(checkedTrig);
-
-            tb.Template = tpl;
-            return tb;
+            return new Popup
+            {
+                PlacementTarget = target,
+                Placement = PlacementMode.Bottom,
+                HorizontalOffset = -170,
+                VerticalOffset = 6,
+                StaysOpen = false,
+                AllowsTransparency = true,
+                Child = card
+            };
         }
 
         private Border BuildThemePicker()
@@ -391,6 +465,25 @@ namespace RoMulti
 
         private RadioButton CreateSegmentOption(string label, string group, bool isChecked)
         {
+            if (_segmentOptionStyle == null)
+            {
+                var style = new Style(typeof(RadioButton));
+                style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
+                style.Setters.Add(new Setter(Control.ForegroundProperty, TextSecondary));
+                style.Setters.Add(new Setter(Control.BorderBrushProperty, Brushes.Transparent));
+                style.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.Medium));
+                var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+                hover.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
+                style.Triggers.Add(hover);
+                var selected = new Trigger { Property = RadioButton.IsCheckedProperty, Value = true };
+                selected.Setters.Add(new Setter(Control.BackgroundProperty, AccentBlueBg));
+                selected.Setters.Add(new Setter(Control.ForegroundProperty, AccentBlue));
+                selected.Setters.Add(new Setter(Control.BorderBrushProperty, AccentBlue));
+                selected.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
+                style.Triggers.Add(selected);
+                _segmentOptionStyle = style;
+            }
+
             var option = new RadioButton
             {
                 Content = label,
@@ -402,23 +495,9 @@ namespace RoMulti
                 Padding = new Thickness(13, 5, 13, 5),
                 Margin = new Thickness(0),
                 BorderThickness = new Thickness(1),
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                Style = _segmentOptionStyle
             };
-            var style = new Style(typeof(RadioButton));
-            style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
-            style.Setters.Add(new Setter(Control.ForegroundProperty, TextSecondary));
-            style.Setters.Add(new Setter(Control.BorderBrushProperty, Brushes.Transparent));
-            style.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.Medium));
-            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
-            style.Triggers.Add(hover);
-            var selected = new Trigger { Property = RadioButton.IsCheckedProperty, Value = true };
-            selected.Setters.Add(new Setter(Control.BackgroundProperty, AccentBlueBg));
-            selected.Setters.Add(new Setter(Control.ForegroundProperty, AccentBlue));
-            selected.Setters.Add(new Setter(Control.BorderBrushProperty, AccentBlue));
-            selected.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
-            style.Triggers.Add(selected);
-            option.Style = style;
             ApplyRoundedButtonTemplate(option);
             return option;
         }

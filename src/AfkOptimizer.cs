@@ -8,24 +8,32 @@ namespace RoMulti
     public static class AfkOptimizer
     {
         private static readonly object JobLock = new object();
-        private static readonly Dictionary<int, IntPtr> AfkJobsByPid = new Dictionary<int, IntPtr>();
+        private static readonly Dictionary<int, CpuJob> AfkJobsByPid = new Dictionary<int, CpuJob>();
+        private static bool _releasingJobs;
+        private static Process _cpuGuard;
+        private static readonly Dictionary<int, AffinityChange> RestrictedAffinity = new Dictionary<int, AffinityChange>();
 
-        public static SystemMemoryStats GetSystemMemoryStats()
+        private sealed class AffinityChange
+        {
+            public long Created;
+            public ulong Original;
+            public ulong Applied;
+        }
+
+        private sealed class CpuJob
+        {
+            public string Name;
+            public IntPtr Handle;
+        }
+
+        public static double GetAvailableMemoryGB()
         {
             var status = new NativeMethods.MEMORYSTATUSEX();
             status.dwLength = (uint)Marshal.SizeOf(typeof(NativeMethods.MEMORYSTATUSEX));
             if (!NativeMethods.GlobalMemoryStatusEx(ref status))
-            {
-                return new SystemMemoryStats();
-            }
+                return 0;
 
-            const double bytesPerGb = 1024.0 * 1024.0 * 1024.0;
-            return new SystemMemoryStats
-            {
-                TotalPhysicalGB = status.ullTotalPhys / bytesPerGb,
-                AvailablePhysicalGB = status.ullAvailPhys / bytesPerGb,
-                MemoryLoadPercent = status.dwMemoryLoad
-            };
+            return status.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
         }
 
         public static bool TrimWorkingSet(int pid, out double beforeMb, out double afterMb, out string error)
@@ -146,11 +154,12 @@ namespace RoMulti
                 {
                     MemoryPriority = enable ? NativeMethods.MEMORY_PRIORITY_VERY_LOW : NativeMethods.MEMORY_PRIORITY_NORMAL
                 };
-                NativeMethods.SetProcessInformation(
+                bool memOk = NativeMethods.SetProcessInformation(
                     hProc,
                     NativeMethods.ProcessMemoryPriority,
                     ref memPrio,
                     Marshal.SizeOf(typeof(NativeMethods.MEMORY_PRIORITY_INFORMATION)));
+                int memErr = memOk ? 0 : Marshal.GetLastWin32Error();
 
                 bool prioOk = false;
                 try
@@ -169,13 +178,13 @@ namespace RoMulti
                     error = "Priority update failed: " + ex.Message;
                 }
 
-                if (!ecoOk && !prioOk)
+                if (!ecoOk || !memOk || !prioOk)
                 {
-                    error = error ?? ("SetProcessInformation failed (Win32 error " + ecoErr + ").");
+                    error = error ?? string.Format("Efficiency settings incomplete (EcoQoS error {0}, memory priority error {1}).", ecoErr, memErr);
                     return false;
                 }
 
-                return prioOk;
+                return true;
             }
             catch (Exception ex)
             {
@@ -192,88 +201,386 @@ namespace RoMulti
         public static bool SetCpuRateCap(int pid, bool enable, int capPercent, out string error)
         {
             error = null;
-            int clampedPct = Math.Max(5, Math.Min(50, capPercent));
-
             lock (JobLock)
             {
-                IntPtr hJob;
-                bool hadJob = AfkJobsByPid.TryGetValue(pid, out hJob) && hJob != IntPtr.Zero;
-
-                if (!enable)
+                if (_releasingJobs)
                 {
-                    if (!hadJob) return true;
-                    var lift = new NativeMethods.JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
-                    {
-                        ControlFlags = 0,
-                        CpuRate = 0
-                    };
-                    bool lifted = NativeMethods.SetInformationJobObject(
-                        hJob,
-                        NativeMethods.JobObjectCpuRateControlInformation,
-                        ref lift,
-                        (uint)Marshal.SizeOf(typeof(NativeMethods.JOBOBJECT_CPU_RATE_CONTROL_INFORMATION)));
-                    if (!lifted) error = "Could not lift CPU cap (Win32 error " + Marshal.GetLastWin32Error() + ").";
-                    return lifted;
+                    error = "RoMulti is closing.";
+                    return false;
                 }
 
-                if (!hadJob)
+                uint access = NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION;
+                if (enable) access |= NativeMethods.PROCESS_SET_QUOTA | NativeMethods.PROCESS_TERMINATE;
+                IntPtr process = NativeMethods.OpenProcess(access, false, pid);
+                if (process == IntPtr.Zero)
                 {
-                    IntPtr hProc = NativeMethods.OpenProcess(
-                        NativeMethods.PROCESS_SET_QUOTA | NativeMethods.PROCESS_TERMINATE,
-                        false,
-                        pid);
-                    if (hProc == IntPtr.Zero)
+                    error = "OpenProcess for CPU cap failed (Win32 error " + Marshal.GetLastWin32Error() + ").";
+                    return false;
+                }
+
+                try
+                {
+                    long created, exited, kernel, user;
+                    if (!NativeMethods.GetProcessTimes(process, out created, out exited, out kernel, out user))
                     {
-                        error = "OpenProcess for CPU cap failed (Win32 error " + Marshal.GetLastWin32Error() + ").";
+                        error = "Could not read the CPU cap process identity (Win32 error " + Marshal.GetLastWin32Error() + ").";
                         return false;
                     }
 
+                    string name = string.Format(@"Local\RoMulti.CpuCap.{0}.{1:X}", pid, created);
+                    CpuJob tracked;
+                    if (AfkJobsByPid.TryGetValue(pid, out tracked) && tracked.Name != name)
+                    {
+                        StopWatchingCpuJob(tracked.Name);
+                        NativeMethods.CloseHandle(tracked.Handle);
+                        AfkJobsByPid.Remove(pid);
+                        tracked = null;
+                    }
+
+                    IntPtr job = tracked != null ? tracked.Handle : OpenCpuJob(name, enable);
+                    if (job == IntPtr.Zero)
+                    {
+                        int code = Marshal.GetLastWin32Error();
+                        if (!enable && code == 2) return true;
+                        error = "Could not open the RoMulti CPU job (Win32 error " + code + ").";
+                        return false;
+                    }
+
+                    if (tracked != null)
+                    {
+                        if (enable && !WatchCpuJob(name, out error)) return false;
+                        bool updated = SetJobCpuRate(job, enable, capPercent, out error);
+                        if (updated && !enable)
+                        {
+                            AfkJobsByPid.Remove(pid);
+                            StopWatchingCpuJob(name);
+                            NativeMethods.CloseHandle(job);
+                        }
+                        return updated;
+                    }
+
+                    bool keepHandle = false;
                     try
                     {
-                        // Anonymous Job Object WITHOUT JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so closing RoMulti never kills Roblox.
-                        hJob = NativeMethods.CreateJobObject(IntPtr.Zero, null);
-                        if (hJob == IntPtr.Zero)
+                        bool member;
+                        if (!NativeMethods.IsProcessInJob(process, job, out member))
                         {
-                            error = "CreateJobObject failed (Win32 error " + Marshal.GetLastWin32Error() + ").";
+                            error = "Could not verify CPU job membership (Win32 error " + Marshal.GetLastWin32Error() + ").";
                             return false;
                         }
 
-                        if (!NativeMethods.AssignProcessToJobObject(hJob, hProc))
+                        if (!member)
                         {
-                            int err = Marshal.GetLastWin32Error();
-                            NativeMethods.CloseHandle(hJob);
-                            error = "AssignProcessToJobObject failed (Win32 error " + err + ").";
-                            return false;
+                            if (!enable) return true;
+                            if (!NativeMethods.AssignProcessToJobObject(job, process))
+                            {
+                                error = "Could not assign the CPU job (Win32 error " + Marshal.GetLastWin32Error() + ").";
+                                return false;
+                            }
                         }
 
-                        AfkJobsByPid[pid] = hJob;
+                        if (enable && !WatchCpuJob(name, out error)) return false;
+                        bool ok = SetJobCpuRate(job, enable, capPercent, out error);
+                        if (enable)
+                        {
+                            AfkJobsByPid[pid] = new CpuJob { Name = name, Handle = job };
+                            keepHandle = true;
+                        }
+                        else if (ok)
+                        {
+                            StopWatchingCpuJob(name);
+                        }
+                        return ok;
                     }
                     finally
                     {
-                        NativeMethods.CloseHandle(hProc);
+                        if (!keepHandle) NativeMethods.CloseHandle(job);
                     }
                 }
-
-                var rate = new NativeMethods.JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+                finally
                 {
-                    ControlFlags = NativeMethods.JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | NativeMethods.JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-                    CpuRate = (uint)(clampedPct * 100)
-                };
-
-                bool ok = NativeMethods.SetInformationJobObject(
-                    hJob,
-                    NativeMethods.JobObjectCpuRateControlInformation,
-                    ref rate,
-                    (uint)Marshal.SizeOf(typeof(NativeMethods.JOBOBJECT_CPU_RATE_CONTROL_INFORMATION)));
-                if (!ok)
-                {
-                    error = "SetInformationJobObject CPU cap failed (Win32 error " + Marshal.GetLastWin32Error() + ").";
+                    NativeMethods.CloseHandle(process);
                 }
-                return ok;
+            }
+        }
+
+        private static IntPtr OpenCpuJob(string name, bool enable)
+        {
+            const uint jobSetAttributes = 0x0002;
+            const uint jobQuery = 0x0004;
+            return enable
+                ? NativeMethods.CreateJobObject(IntPtr.Zero, name)
+                : NativeMethods.OpenJobObject(jobSetAttributes | jobQuery, false, name);
+        }
+
+        private static bool SetJobCpuRate(IntPtr job, bool enable, int capPercent, out string error)
+        {
+            var rate = new NativeMethods.JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+            {
+                ControlFlags = enable
+                    ? NativeMethods.JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | NativeMethods.JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+                    : 0,
+                CpuRate = enable ? (uint)(Math.Max(5, Math.Min(50, capPercent)) * 100) : 0
+            };
+
+            bool ok = NativeMethods.SetInformationJobObject(
+                job, NativeMethods.JobObjectCpuRateControlInformation, ref rate,
+                (uint)Marshal.SizeOf(typeof(NativeMethods.JOBOBJECT_CPU_RATE_CONTROL_INFORMATION)));
+            error = ok ? null : "Could not update the CPU cap (Win32 error " + Marshal.GetLastWin32Error() + ").";
+            return ok;
+        }
+
+        private static bool WatchCpuJob(string name, out string error)
+        {
+            return RegisterGuardChange(name, out error);
+        }
+
+        private static bool RegisterGuardChange(string command, out string error)
+        {
+            error = null;
+            try
+            {
+                if (_cpuGuard == null || _cpuGuard.HasExited)
+                {
+                    if (_cpuGuard != null) _cpuGuard.Dispose();
+                    _cpuGuard = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = typeof(AfkOptimizer).Assembly.Location,
+                        Arguments = "--cpu-cap-guard",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardInput = true,
+                        RedirectStandardOutput = true
+                    });
+                }
+
+                _cpuGuard.StandardInput.WriteLine(command);
+                _cpuGuard.StandardInput.Flush();
+                var reply = _cpuGuard.StandardOutput.ReadLineAsync();
+                if (reply.Wait(2000) && reply.Result == "OK " + command) return true;
+                error = "Could not start CPU cap cleanup monitoring.";
+            }
+            catch (Exception ex)
+            {
+                error = "CPU cap cleanup monitoring failed: " + ex.Message;
+            }
+
+            CloseCpuGuard();
+            return false;
+        }
+
+        internal static void RunCpuCapGuard()
+        {
+            var watched = new Dictionary<string, IntPtr>();
+            var affinity = new Dictionary<int, AffinityChange>();
+            var boosts = new Dictionary<int, long>();
+            // Release the rates when the controlling RoMulti process closes or loses its pipe.
+            try
+            {
+                string command;
+                while ((command = Console.In.ReadLine()) != null)
+                {
+                    if (command.StartsWith("-", StringComparison.Ordinal))
+                    {
+                        IntPtr removed;
+                        string name = command.Substring(1);
+                        if (watched.TryGetValue(name, out removed))
+                        {
+                            watched.Remove(name);
+                            NativeMethods.CloseHandle(removed);
+                        }
+                        continue;
+                    }
+
+                    if (HandleTuningCommand(command, affinity, boosts)) continue;
+
+                    if (!command.StartsWith(@"Local\RoMulti.CpuCap.", StringComparison.Ordinal) || command.Length > 100)
+                    {
+                        Console.Out.WriteLine("ERR");
+                        continue;
+                    }
+
+                    IntPtr job;
+                    if (!watched.TryGetValue(command, out job))
+                    {
+                        job = OpenCpuJob(command, false);
+                        if (job != IntPtr.Zero) watched[command] = job;
+                    }
+                    Console.Out.WriteLine(job != IntPtr.Zero ? "OK " + command : "ERR");
+                    Console.Out.Flush();
+                }
+            }
+            catch (System.IO.IOException) { }
+            finally
+            {
+                foreach (var entry in affinity)
+                    RestoreAffinity(entry.Key, entry.Value);
+                foreach (var entry in boosts)
+                    RestorePriority(entry.Key, entry.Value);
+                foreach (var job in watched.Values)
+                {
+                    string ignored;
+                    SetJobCpuRate(job, false, 0, out ignored);
+                    NativeMethods.CloseHandle(job);
+                }
+            }
+        }
+
+        private static bool HandleTuningCommand(string command, Dictionary<int, AffinityChange> affinity,
+            Dictionary<int, long> boosts)
+        {
+            string[] parts = command.Split('|');
+            if (parts.Length < 2) return false;
+            int pid;
+            if (!int.TryParse(parts[1], out pid) || pid <= 0) return false;
+
+            if (parts[0] == "A-") { affinity.Remove(pid); return true; }
+            if (parts[0] == "P-") { boosts.Remove(pid); return true; }
+
+            long created;
+            if (parts.Length < 3 || !long.TryParse(parts[2], out created)) return false;
+            if (parts[0] == "A" && parts.Length == 5)
+            {
+                ulong original, applied;
+                if (!ulong.TryParse(parts[3], out original) || !ulong.TryParse(parts[4], out applied)) return false;
+                affinity[pid] = new AffinityChange { Created = created, Original = original, Applied = applied };
+            }
+            else if (parts[0] == "P" && parts.Length == 3)
+                boosts[pid] = created;
+            else
+                return false;
+
+            Console.Out.WriteLine("OK " + command);
+            Console.Out.Flush();
+            return true;
+        }
+
+        private static void RestoreAffinity(int pid, AffinityChange saved)
+        {
+            IntPtr process = NativeMethods.OpenProcess(
+                NativeMethods.PROCESS_SET_INFORMATION | NativeMethods.PROCESS_QUERY_INFORMATION, false, pid);
+            if (process == IntPtr.Zero) return;
+            try
+            {
+                long created, exited, kernel, user;
+                UIntPtr current, system;
+                if (NativeMethods.GetProcessTimes(process, out created, out exited, out kernel, out user) &&
+                    created == saved.Created &&
+                    NativeMethods.GetProcessAffinityMask(process, out current, out system) &&
+                    current.ToUInt64() == saved.Applied)
+                    NativeMethods.SetProcessAffinityMask(process, new UIntPtr(saved.Original));
+            }
+            finally { NativeMethods.CloseHandle(process); }
+        }
+
+        public static bool TryBoostMainPriority(int pid, long created, out string error)
+        {
+            error = null;
+            lock (JobLock)
+            {
+                if (_releasingJobs) return false;
+                try
+                {
+                    using (var process = Process.GetProcessById(pid))
+                    {
+                        if (process.StartTime.ToFileTimeUtc() != created ||
+                            process.PriorityClass != ProcessPriorityClass.Normal) return false;
+                        if (!RegisterGuardChange(string.Format("P|{0}|{1}", pid, created), out error)) return false;
+
+                        try { process.PriorityClass = ProcessPriorityClass.AboveNormal; }
+                        catch
+                        {
+                            ForgetGuardChange("P-|" + pid);
+                            throw;
+                        }
+                        return true;
+                    }
+                }
+                catch (ArgumentException) { return false; }
+                catch (InvalidOperationException) { return false; }
+                catch (System.ComponentModel.Win32Exception ex)
+                {
+                    error = "Could not boost Roblox priority: " + ex.Message;
+                    return false;
+                }
+            }
+        }
+
+        public static void ReleaseMainPriority(int pid, long created)
+        {
+            lock (JobLock)
+            {
+                if (RestorePriority(pid, created)) ForgetGuardChange("P-|" + pid);
+            }
+        }
+
+        private static bool RestorePriority(int pid, long created)
+        {
+            try
+            {
+                using (var process = Process.GetProcessById(pid))
+                {
+                    if (process.StartTime.ToFileTimeUtc() == created &&
+                        process.PriorityClass == ProcessPriorityClass.AboveNormal)
+                        process.PriorityClass = ProcessPriorityClass.Normal;
+                    return true;
+                }
+            }
+            catch (ArgumentException) { return true; }
+            catch (InvalidOperationException) { return true; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+
+        private static void StopWatchingCpuJob(string name)
+        {
+            ForgetGuardChange("-" + name);
+        }
+
+        private static void ForgetGuardChange(string command)
+        {
+            if (_cpuGuard == null) return;
+            try
+            {
+                if (_cpuGuard.HasExited) return;
+                _cpuGuard.StandardInput.WriteLine(command);
+                _cpuGuard.StandardInput.Flush();
+            }
+            catch (System.IO.IOException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        private static void CloseCpuGuard()
+        {
+            if (_cpuGuard == null) return;
+            try
+            {
+                _cpuGuard.StandardInput.Close();
+                _cpuGuard.WaitForExit(2500);
+            }
+            catch (System.IO.IOException) { }
+            catch (InvalidOperationException) { }
+            finally
+            {
+                _cpuGuard.Dispose();
+                _cpuGuard = null;
             }
         }
 
         public static bool SetCoreAffinity(int pid, bool restrictToLastCores, out string error)
+        {
+            lock (JobLock)
+            {
+                if (_releasingJobs)
+                {
+                    error = "RoMulti is closing.";
+                    return false;
+                }
+
+                return UpdateCoreAffinity(pid, restrictToLastCores, out error);
+            }
+        }
+
+        private static bool UpdateCoreAffinity(int pid, bool restrictToLastCores, out string error)
         {
             error = null;
             IntPtr hProc = NativeMethods.OpenProcess(
@@ -296,14 +603,50 @@ namespace RoMulti
                     return false;
                 }
 
-                ulong targetMask = ComputeAffinityMask(sysMask.ToUInt64(), restrictToLastCores);
-                if (targetMask == 0) targetMask = sysMask.ToUInt64();
-                if (procMask.ToUInt64() == targetMask) return true;
+                long created, exited, kernel, user;
+                if (!NativeMethods.GetProcessTimes(hProc, out created, out exited, out kernel, out user))
+                {
+                    error = "Could not verify the affinity process identity (Win32 error " + Marshal.GetLastWin32Error() + ").";
+                    return false;
+                }
 
-                bool ok = NativeMethods.SetProcessAffinityMask(hProc, new UIntPtr(targetMask));
-                if (!ok)
-                    error = "SetProcessAffinityMask failed (Win32 error " + Marshal.GetLastWin32Error() + ").";
-                return ok;
+                AffinityChange saved;
+                if (RestrictedAffinity.TryGetValue(pid, out saved) && saved.Created != created)
+                {
+                    RestrictedAffinity.Remove(pid);
+                    ForgetGuardChange("A-|" + pid);
+                    saved = null;
+                }
+                if (!restrictToLastCores && saved == null) return true;
+
+                ulong currentMask = procMask.ToUInt64();
+                ulong targetMask = ComputeAffinityMask(sysMask.ToUInt64(), restrictToLastCores);
+                if (!restrictToLastCores && saved != null)
+                    targetMask = currentMask == saved.Applied ? saved.Original : currentMask;
+
+                if (restrictToLastCores && currentMask != targetMask)
+                {
+                    string command = string.Format("A|{0}|{1}|{2}|{3}", pid, created, currentMask, targetMask);
+                    if (!RegisterGuardChange(command, out error)) return false;
+                    if (!NativeMethods.SetProcessAffinityMask(hProc, new UIntPtr(targetMask)))
+                    {
+                        error = "SetProcessAffinityMask failed (Win32 error " + Marshal.GetLastWin32Error() + ").";
+                        ForgetGuardChange("A-|" + pid);
+                        return false;
+                    }
+                    RestrictedAffinity[pid] = new AffinityChange { Created = created, Original = currentMask, Applied = targetMask };
+                }
+                else if (!restrictToLastCores)
+                {
+                    if (currentMask != targetMask && !NativeMethods.SetProcessAffinityMask(hProc, new UIntPtr(targetMask)))
+                    {
+                        error = "Could not restore CPU affinity (Win32 error " + Marshal.GetLastWin32Error() + ").";
+                        return false;
+                    }
+                    RestrictedAffinity.Remove(pid);
+                    ForgetGuardChange("A-|" + pid);
+                }
+                return true;
             }
             finally
             {
@@ -335,11 +678,14 @@ namespace RoMulti
         {
             lock (JobLock)
             {
-                IntPtr hJob;
-                if (AfkJobsByPid.TryGetValue(pid, out hJob))
+                RestrictedAffinity.Remove(pid);
+                ForgetGuardChange("A-|" + pid);
+                CpuJob job;
+                if (AfkJobsByPid.TryGetValue(pid, out job))
                 {
                     AfkJobsByPid.Remove(pid);
-                    if (hJob != IntPtr.Zero) NativeMethods.CloseHandle(hJob);
+                    StopWatchingCpuJob(job.Name);
+                    NativeMethods.CloseHandle(job.Handle);
                 }
             }
         }
@@ -348,11 +694,21 @@ namespace RoMulti
         {
             lock (JobLock)
             {
-                foreach (var kv in AfkJobsByPid)
+                _releasingJobs = true;
+                foreach (var job in AfkJobsByPid.Values)
                 {
-                    if (kv.Value != IntPtr.Zero) NativeMethods.CloseHandle(kv.Value);
+                    string error;
+                    SetJobCpuRate(job.Handle, false, 0, out error);
+                    NativeMethods.CloseHandle(job.Handle);
                 }
                 AfkJobsByPid.Clear();
+                foreach (int pid in new List<int>(RestrictedAffinity.Keys))
+                {
+                    string error;
+                    UpdateCoreAffinity(pid, false, out error);
+                }
+                RestrictedAffinity.Clear();
+                CloseCpuGuard();
             }
         }
 
@@ -388,32 +744,27 @@ namespace RoMulti
             int pid,
             InstanceRole role,
             bool enableCpuCap = true,
-            int cpuCapPercent = 8)
+            int cpuCapPercent = 8,
+            bool trimWorkingSet = false)
         {
-            var res = new AfkApplyResult
-            {
-                ProcessId = pid,
-                Role = role
-            };
+            var res = new AfkApplyResult { Role = role, CpuCapRequested = role == InstanceRole.AfkSaver && enableCpuCap };
 
             bool isAfk = (role == InstanceRole.AfkSaver);
 
             // 1. EcoQoS + Idle Priority + Very Low Memory Priority
             string ecoErr;
-            res.EcoQoSApplied = SetEfficiencyMode(pid, isAfk, out ecoErr);
-            if (!res.EcoQoSApplied && !string.IsNullOrEmpty(ecoErr))
-                res.Warnings.Add(ecoErr);
+            res.EfficiencyApplied = SetEfficiencyMode(pid, isAfk, out ecoErr);
+            if (ecoErr != null) res.Warnings.Add(ecoErr);
 
             // 2. Hard CPU Cap (Job Object) + Core Affinity
             string capErr;
             res.CpuCapApplied = SetCpuRateCap(pid, isAfk && enableCpuCap, cpuCapPercent, out capErr);
-            if (!res.CpuCapApplied && isAfk && enableCpuCap && !string.IsNullOrEmpty(capErr))
+            if (!res.CpuCapApplied && !string.IsNullOrEmpty(capErr))
                 res.Warnings.Add(capErr);
 
             string affErr;
-            res.CoreAffinityApplied = SetCoreAffinity(pid, isAfk && enableCpuCap, out affErr);
-            if (!res.CoreAffinityApplied && isAfk && enableCpuCap && !string.IsNullOrEmpty(affErr))
-                res.Warnings.Add(affErr);
+            res.AffinityApplied = SetCoreAffinity(pid, isAfk && enableCpuCap, out affErr);
+            if (affErr != null) res.Warnings.Add(affErr);
 
             // 3. Audio Mute (mute for AFK, unmute for Main)
             string audioErr;
@@ -422,7 +773,7 @@ namespace RoMulti
                 res.Warnings.Add(audioErr);
 
             // 4. Trim working set once when entering AFK Saver
-            if (isAfk)
+            if (isAfk && trimWorkingSet)
             {
                 double beforeMb, afterMb;
                 string trimErr;

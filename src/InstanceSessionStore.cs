@@ -13,6 +13,7 @@ namespace RoMulti
         public long StartTimeUtcTicks;
         public InstanceRole Role;
         public string CustomLabel;
+        public InstanceAntiAfkMode AntiAfkModeOverride;
     }
 
     internal static class InstanceSessionStore
@@ -78,6 +79,11 @@ namespace RoMulti
                 sb.Append(entry.Role == InstanceRole.AfkSaver ? "AFK" : "MAIN");
                 sb.Append('|');
                 sb.Append(labelB64);
+                if (entry.AntiAfkModeOverride != InstanceAntiAfkMode.Default)
+                {
+                    sb.Append('|');
+                    sb.Append(entry.AntiAfkModeOverride);
+                }
             }
             return sb.ToString();
         }
@@ -115,12 +121,18 @@ namespace RoMulti
                     }
                 }
 
+                InstanceAntiAfkMode overrideMode;
+                if (parts.Length < 5 || !Enum.TryParse(parts[4], out overrideMode) ||
+                    !Enum.IsDefined(typeof(InstanceAntiAfkMode), overrideMode))
+                    overrideMode = InstanceAntiAfkMode.Default;
+
                 result[pid] = new SavedInstanceSession
                 {
                     ProcessId = pid,
                     StartTimeUtcTicks = ticks,
                     Role = role,
-                    CustomLabel = label
+                    CustomLabel = label,
+                    AntiAfkModeOverride = overrideMode
                 };
             }
 

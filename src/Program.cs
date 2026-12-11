@@ -6,11 +6,18 @@ namespace RoMulti
 {
     internal static class Program
     {
+        internal const string Version = "1.3.0";
         private const string AppMutexName = "RoMulti_SingleInstance_AppGuard";
 
         [STAThread]
         public static void Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--cpu-cap-guard")
+            {
+                AfkOptimizer.RunCpuCapGuard();
+                return;
+            }
+
             bool createdNew;
             using (var mutex = new Mutex(true, AppMutexName, out createdNew))
             {
