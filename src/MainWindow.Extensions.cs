@@ -1,0 +1,751 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using Microsoft.Win32;
+using RoMulti.Extensions;
+using Forms = System.Windows.Forms;
+
+namespace RoMulti
+{
+    public sealed partial class MainWindow
+    {
+        private readonly ExtensionFocusLock _extensionFocusLock = new ExtensionFocusLock();
+        private ExtensionManager _extensionManager;
+        private RadioButton _extensionsTab;
+        private StackPanel _extensionsListPanel;
+        private Border _extensionsRestartBanner;
+        private ContentControl _extensionContentHost;
+        private string _selectedExtensionId;
+
+        private ExtensionThemePalette BuildCurrentThemePalette()
+        {
+            return new ExtensionThemePalette
+            {
+                IsDark = _darkTheme,
+                BgCanvas = BgCanvas,
+                BgSurface = BgSurface,
+                BgElevated = BgElevated,
+                BgHover = BgHover,
+                BorderSubtle = BorderSubtle,
+                TextPrimary = TextPrimary,
+                TextSecondary = TextSecondary,
+                AccentBlue = AccentBlue,
+                AccentBlueBg = AccentBlueBg,
+                TealAccent = TealAccent,
+                TealBg = TealBg,
+                StatusGreen = StatusGreen,
+                StatusGreenBg = StatusGreenBg,
+                StatusAmber = StatusAmber,
+                StatusAmberBg = StatusAmberBg,
+                StatusRed = StatusRed,
+                StatusRedBg = StatusRedBg
+            };
+        }
+
+        private IReadOnlyList<ExtensionInstanceSnapshot> BuildExtensionSnapshots(IList<RobloxInstanceInfo> source)
+        {
+            var list = new List<ExtensionInstanceSnapshot>();
+            if (source != null)
+            {
+                foreach (var inst in source)
+                {
+                    if (inst == null) continue;
+                    list.Add(new ExtensionInstanceSnapshot
+                    {
+                        ProcessId = inst.ProcessId,
+                        WindowHandle = inst.WindowHandle,
+                        Label = inst.Label ?? "",
+                        IsMain = inst.Role == InstanceRole.Main,
+                        IsAfkSaver = inst.Role == InstanceRole.AfkSaver,
+                        IsDocked = inst.WindowHandle != IntPtr.Zero && inst.WindowHandle == _dockedHwnd,
+                        PlaceId = inst.PlaceId ?? "",
+                        IsDisconnected = inst.IsDisconnected,
+                        StartTimeUtc = inst.StartTime == DateTime.MinValue ? DateTime.MinValue : inst.StartTime.ToUniversalTime()
+                    });
+                }
+            }
+            return list.AsReadOnly();
+        }
+
+        private void InitializeExtensionsHost()
+        {
+            if (_extensionManager != null) return;
+            _extensionManager = new ExtensionManager(
+                ExtensionInstaller.GetDefaultExtensionsRoot(),
+                CreateExtensionHostContext,
+                (lvl, msg) =>
+                {
+                    if (_closed) return;
+                    if (Dispatcher.CheckAccess()) Log(lvl, msg);
+                    else Dispatcher.BeginInvoke((Action)(() => { if (!_closed) Log(lvl, msg); }));
+                });
+
+            _extensionManager.LoadInstalledRegistry();
+            _extensionManager.InitializeAllEnabled();
+            if (_selectedExtensionId == null && _extensionManager.Extensions.Count > 0)
+                _selectedExtensionId = _extensionManager.Extensions[0].Record.Id;
+
+            UpdateExtensionsTabHeader();
+            RebuildExtensionsSidebar();
+            RefreshSelectedExtensionView();
+        }
+
+        private IRoMultiHost CreateExtensionHostContext(InstalledExtensionRecord record, string dataDir)
+        {
+            return new ExtensionHostContext(
+                record.Id,
+                record.Name,
+                dataDir,
+                _extensionFocusLock,
+                () => BuildExtensionSnapshots(_latestScan),
+                BuildCurrentThemePalette,
+                () => _discordWebhookUrl ?? "",
+                pid =>
+                {
+                    var inst = _latestScan.FirstOrDefault(x => x.ProcessId == pid);
+                    if (inst == null || inst.WindowHandle == IntPtr.Zero) return false;
+                    return IsWindowOwnedBy(inst.WindowHandle, inst.ProcessId) &&
+                        RobloxHandleEngine.FocusWindow(inst.WindowHandle);
+                },
+                (lvl, msg) =>
+                {
+                    if (_closed) return;
+                    if (Dispatcher.CheckAccess()) Log(lvl, msg);
+                    else Dispatcher.BeginInvoke((Action)(() => { if (!_closed) Log(lvl, msg); }));
+                },
+                (title, msg, isWarn) =>
+                {
+                    if (_closed) return;
+                    Action show = () =>
+                    {
+                        if (_closed || _trayIcon == null) return;
+                        _trayIcon.ShowBalloonTip(3500, title, msg, isWarn ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
+                    };
+                    if (Dispatcher.CheckAccess()) show();
+                    else Dispatcher.BeginInvoke(show);
+                });
+        }
+
+        private void NotifyExtensionsInstancesUpdated(List<RobloxInstanceInfo> scanned)
+        {
+            if (_extensionManager == null || _closed) return;
+            _extensionManager.NotifyInstancesUpdated(BuildExtensionSnapshots(scanned));
+        }
+
+        private void NotifyExtensionsThemeChanged()
+        {
+            if (_extensionManager == null || _closed) return;
+            _extensionManager.NotifyThemeChanged(BuildCurrentThemePalette());
+        }
+
+        private void UpdateExtensionsTabHeader()
+        {
+            if (_extensionsTab == null) return;
+            int count = _extensionManager != null ? _extensionManager.Extensions.Count : 0;
+            _extensionsTab.Content = count > 0 ? ("Extensions (" + count + ")") : "Extensions";
+        }
+
+        private UIElement BuildExtensionsPage()
+        {
+            var layout = new Grid();
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(272) });
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            // Left sidebar: installed add-ons + Add button
+            var sidebarCard = new Border
+            {
+                Background = BgSurface,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12)
+            };
+
+            var sideGrid = new Grid();
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var addBtn = CreateButton("+ Add", ActionBlue, Brushes.White, ActionBlue, primary: true);
+            addBtn.Padding = new Thickness(10, 4, 10, 4);
+            addBtn.FontSize = 12;
+            addBtn.ToolTip = "Install an extension from a GitHub link or local .zip package";
+            addBtn.Click += (s, e) => ShowAddExtensionDialog();
+
+            var sideHeader = MakeHeaderGrid(
+                new TextBlock
+                {
+                    Text = "Extensions",
+                    FontSize = 14.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = TextPrimary,
+                    VerticalAlignment = VerticalAlignment.Center
+                },
+                addBtn,
+                new Thickness(0, 0, 0, 10));
+            Grid.SetRow(sideHeader, 0);
+            sideGrid.Children.Add(sideHeader);
+
+            var restartBtn = CreateButton("Restart", StatusAmberBg, StatusAmber, StatusAmber);
+            restartBtn.Padding = new Thickness(8, 3, 8, 3);
+            restartBtn.FontSize = 11;
+            restartBtn.Click += (s, e) => RestartRoMultiForExtensions();
+
+            _extensionsRestartBanner = new Border
+            {
+                Background = StatusAmberBg,
+                BorderBrush = StatusAmber,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(8, 6, 8, 6),
+                Margin = new Thickness(0, 0, 0, 10),
+                Visibility = Visibility.Collapsed,
+                Child = MakeHeaderGrid(
+                    new TextBlock
+                    {
+                        Text = "Restart to activate update",
+                        FontSize = 11.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = StatusAmber,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    restartBtn,
+                    new Thickness(0))
+            };
+            Grid.SetRow(_extensionsRestartBanner, 1);
+            sideGrid.Children.Add(_extensionsRestartBanner);
+
+            _extensionsListPanel = new StackPanel();
+            var sideScroll = new ScrollViewer
+            {
+                Content = _extensionsListPanel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            Grid.SetRow(sideScroll, 2);
+            sideGrid.Children.Add(sideScroll);
+
+            sidebarCard.Child = sideGrid;
+            Grid.SetColumn(sidebarCard, 0);
+            layout.Children.Add(sidebarCard);
+
+            // Right workspace: active extension view or status card
+            var contentCard = new Border
+            {
+                Background = BgSurface,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(14)
+            };
+            _extensionContentHost = new ContentControl();
+            contentCard.Child = _extensionContentHost;
+            Grid.SetColumn(contentCard, 2);
+            layout.Children.Add(contentCard);
+
+            RebuildExtensionsSidebar();
+            RefreshSelectedExtensionView();
+            return layout;
+        }
+
+        private void RebuildExtensionsSidebar()
+        {
+            if (_extensionsListPanel == null) return;
+            _extensionsListPanel.Children.Clear();
+            UpdateExtensionsTabHeader();
+
+            if (_extensionsRestartBanner != null)
+            {
+                _extensionsRestartBanner.Visibility =
+                    (_extensionManager != null && _extensionManager.HasAnyPendingRestart)
+                    ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (_extensionManager == null || _extensionManager.Extensions.Count == 0)
+            {
+                _extensionsListPanel.Children.Add(new TextBlock
+                {
+                    Text = "No extensions installed.\nClick '+ Add' to install an add-on from a GitHub link or local .zip file.",
+                    FontSize = 12,
+                    Foreground = TextSecondary,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(2, 6, 2, 6)
+                });
+                return;
+            }
+
+            foreach (var entry in _extensionManager.Extensions)
+            {
+                var item = entry;
+                string id = item.Record.Id;
+                bool isSelected = string.Equals(_selectedExtensionId, id, StringComparison.OrdinalIgnoreCase);
+
+                var card = new Border
+                {
+                    Background = isSelected ? AccentBlueBg : BgElevated,
+                    BorderBrush = isSelected ? AccentBlue : BorderSubtle,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 8),
+                    Cursor = Cursors.Hand
+                };
+                card.MouseLeftButtonUp += (s, e) => SelectExtension(id);
+
+                var stack = new StackPanel();
+                var statusText = new TextBlock { FontSize = 10.5, FontWeight = FontWeights.SemiBold };
+                var statusPill = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(6, 1, 6, 1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = statusText
+                };
+
+                if (item.Status == ExtensionRuntimeStatus.Active)
+                    SetPillStyle(statusPill, statusText, "Active", StatusGreenBg, StatusGreen, StatusGreen);
+                else if (item.Status == ExtensionRuntimeStatus.PendingRestart)
+                    SetPillStyle(statusPill, statusText, "Restart", StatusAmberBg, StatusAmber, StatusAmber);
+                else if (item.Status == ExtensionRuntimeStatus.Error)
+                    SetPillStyle(statusPill, statusText, "Error", StatusRedBg, StatusRed, StatusRed);
+                else
+                    SetPillStyle(statusPill, statusText, "Disabled", BgCanvas, TextSecondary, BorderSubtle);
+
+                var titleBlock = new TextBlock
+                {
+                    Text = item.Record.Name,
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = TextPrimary,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                stack.Children.Add(MakeHeaderGrid(titleBlock, statusPill, new Thickness(0, 0, 0, 2)));
+
+                string meta = "v" + item.Record.Version +
+                    (string.IsNullOrWhiteSpace(item.Record.Author) ? "" : ("  •  " + item.Record.Author));
+                stack.Children.Add(new TextBlock
+                {
+                    Text = meta,
+                    FontSize = 11,
+                    Foreground = TextSecondary,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(0, 0, 0, 6)
+                });
+
+                var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var enableToggle = CreateModernSwitch(
+                    item.Record.Enabled ? "On" : "Off",
+                    item.Record.Enabled,
+                    "Enable or disable this extension");
+                enableToggle.Margin = new Thickness(0, 0, 6, 0);
+                enableToggle.Click += (s, e) =>
+                {
+                    e.Handled = true;
+                    string err;
+                    _extensionManager.SetEnabled(id, enableToggle.IsChecked == true, out err);
+                    if (!string.IsNullOrEmpty(err)) Log("WARN", err);
+                    RebuildExtensionsSidebar();
+                    RefreshSelectedExtensionView();
+                };
+                controls.Children.Add(enableToggle);
+
+                if (!string.IsNullOrWhiteSpace(item.Record.RepoUrl))
+                {
+                    var updBtn = CreateButton("Update", BgSurface, AccentBlue, BorderSubtle);
+                    updBtn.Padding = new Thickness(7, 2, 7, 2);
+                    updBtn.FontSize = 11;
+                    updBtn.Margin = new Thickness(0, 0, 4, 0);
+                    updBtn.ToolTip = "Check GitHub Releases for a newer version";
+                    updBtn.Click += (s, e) => { e.Handled = true; AwaitUi(CheckAndUpdateExtensionAsync(item)); };
+                    controls.Children.Add(updBtn);
+                }
+
+                var delBtn = CreateButton("Uninstall", StatusRedBg, StatusRed, StatusRed);
+                delBtn.Padding = new Thickness(7, 2, 7, 2);
+                delBtn.FontSize = 11;
+                delBtn.ToolTip = "Remove this extension and its saved data cleanly";
+                delBtn.Click += (s, e) => { e.Handled = true; ConfirmUninstallExtension(item); };
+                controls.Children.Add(delBtn);
+
+                stack.Children.Add(controls);
+                card.Child = stack;
+                _extensionsListPanel.Children.Add(card);
+            }
+        }
+
+        private void SelectExtension(string id)
+        {
+            _selectedExtensionId = id;
+            if (_extensionManager != null)
+                _extensionManager.NotifyActiveSelection(id);
+            RebuildExtensionsSidebar();
+            RefreshSelectedExtensionView();
+        }
+
+        private void RefreshSelectedExtensionView()
+        {
+            if (_extensionContentHost == null) return;
+
+            if (_extensionManager == null || _extensionManager.Extensions.Count == 0)
+            {
+                _extensionContentHost.Content = BuildExtensionPlaceholderCard(
+                    "RoMulti Add-Ons & Extensions",
+                    "Install companion tools like Clover Event Watcher or future Macros directly from a GitHub repository link or local .zip package. Add-ons run inside this tab, follow your Dark/Light theme, and can be uninstalled cleanly anytime.",
+                    "+ Add Extension",
+                    ShowAddExtensionDialog);
+                return;
+            }
+
+            var entry = _extensionManager.Find(_selectedExtensionId) ?? _extensionManager.Extensions[0];
+            _selectedExtensionId = entry.Record.Id;
+
+            if (entry.Status == ExtensionRuntimeStatus.PendingRestart)
+            {
+                _extensionContentHost.Content = BuildExtensionPlaceholderCard(
+                    entry.Record.Name + " v" + entry.Record.Version + " Ready",
+                    "The updated package has been staged cleanly (your saved extension data is preserved). Restart RoMulti once so Windows loads the new add-on version.",
+                    "Restart RoMulti Now",
+                    RestartRoMultiForExtensions);
+                return;
+            }
+
+            if (entry.Status == ExtensionRuntimeStatus.Disabled)
+            {
+                _extensionContentHost.Content = BuildExtensionPlaceholderCard(
+                    entry.Record.Name + " (Disabled)",
+                    string.IsNullOrWhiteSpace(entry.Record.Description)
+                        ? "This extension is currently disabled."
+                        : entry.Record.Description,
+                    "Enable Extension",
+                    () =>
+                    {
+                        string err;
+                        _extensionManager.SetEnabled(entry.Record.Id, true, out err);
+                        RebuildExtensionsSidebar();
+                        RefreshSelectedExtensionView();
+                    });
+                return;
+            }
+
+            if (entry.Status == ExtensionRuntimeStatus.Error)
+            {
+                _extensionContentHost.Content = BuildExtensionPlaceholderCard(
+                    entry.Record.Name + " — Load Error",
+                    entry.ErrorMessage ?? "The extension threw an unexpected error and was isolated to protect RoMulti.",
+                    "Uninstall Extension",
+                    () => ConfirmUninstallExtension(entry));
+                return;
+            }
+
+            UIElement view = _extensionManager.EnsureViewCreated(entry.Record.Id);
+            if (entry.Status == ExtensionRuntimeStatus.Error)
+            {
+                RebuildExtensionsSidebar();
+                _extensionContentHost.Content = BuildExtensionPlaceholderCard(
+                    entry.Record.Name + " — UI Error",
+                    entry.ErrorMessage ?? "Failed to create extension view.",
+                    "Uninstall Extension",
+                    () => ConfirmUninstallExtension(entry));
+                return;
+            }
+
+            _extensionContentHost.Content = view ?? BuildExtensionPlaceholderCard(
+                entry.Record.Name,
+                "Extension is active in the background and does not provide a custom view.",
+                null,
+                null);
+        }
+
+        private UIElement BuildExtensionPlaceholderCard(string title, string body, string ctaLabel, Action ctaAction)
+        {
+            var stack = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MaxWidth = 460
+            };
+            stack.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 17,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextPrimary,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+            stack.Children.Add(new TextBlock
+            {
+                Text = body,
+                FontSize = 12.5,
+                Foreground = TextSecondary,
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 16)
+            });
+            if (!string.IsNullOrEmpty(ctaLabel) && ctaAction != null)
+            {
+                var btn = CreateButton(ctaLabel, ActionBlue, Brushes.White, ActionBlue, primary: true);
+                btn.HorizontalAlignment = HorizontalAlignment.Center;
+                btn.Padding = new Thickness(16, 7, 16, 7);
+                btn.Click += (s, e) => ctaAction();
+                stack.Children.Add(btn);
+            }
+            return stack;
+        }
+
+        private void ShowAddExtensionDialog()
+        {
+            var dlg = new Window
+            {
+                Title = "Add Extension",
+                Owner = this,
+                Width = 480,
+                SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Background = BgSurface,
+                Foreground = TextPrimary,
+                FontFamily = AppFont
+            };
+
+            var root = new StackPanel { Margin = new Thickness(16) };
+            root.Children.Add(new TextBlock
+            {
+                Text = "Install from GitHub Link or Local .zip",
+                FontSize = 14.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextPrimary,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            root.Children.Add(new TextBlock
+            {
+                Text = "Paste a GitHub repository URL (e.g. https://github.com/owner/repo), a release tag URL, or a direct release .zip link.",
+                FontSize = 11.5,
+                Foreground = TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
+
+            var urlBox = CreateThemedTextBox("");
+            urlBox.Margin = new Thickness(0, 0, 0, 8);
+            root.Children.Add(urlBox);
+
+            var statusText = new TextBlock
+            {
+                Text = "",
+                FontSize = 11.5,
+                Foreground = StatusAmber,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            root.Children.Add(statusText);
+
+            var actions = new DockPanel { LastChildFill = false };
+            var browseBtn = CreateButton("Browse .zip...", BgElevated, TextPrimary, BorderSubtle);
+            browseBtn.Padding = new Thickness(10, 6, 10, 6);
+            DockPanel.SetDock(browseBtn, Dock.Left);
+            actions.Children.Add(browseBtn);
+
+            var installBtn = CreateButton("Fetch from GitHub", ActionBlue, Brushes.White, ActionBlue, primary: true);
+            installBtn.Padding = new Thickness(12, 6, 12, 6);
+            installBtn.Margin = new Thickness(6, 0, 0, 0);
+            DockPanel.SetDock(installBtn, Dock.Right);
+            actions.Children.Add(installBtn);
+
+            var cancelBtn = CreateButton("Cancel", BgElevated, TextPrimary, BorderSubtle);
+            cancelBtn.Padding = new Thickness(10, 6, 10, 6);
+            DockPanel.SetDock(cancelBtn, Dock.Right);
+            actions.Children.Add(cancelBtn);
+
+            root.Children.Add(actions);
+            dlg.Content = root;
+
+            var cts = new CancellationTokenSource();
+            dlg.Closed += (s, e) => cts.Cancel();
+            cancelBtn.Click += (s, e) => dlg.Close();
+
+            browseBtn.Click += (s, e) =>
+            {
+                var ofd = new OpenFileDialog
+                {
+                    Title = "Select RoMulti Extension Package (.zip)",
+                    Filter = "Extension Package (*.zip)|*.zip"
+                };
+                if (ofd.ShowDialog(dlg) != true) return;
+                string err;
+                var staged = ExtensionInstaller.StageZipFile(ofd.FileName, System.IO.Path.GetFileName(ofd.FileName), null, out err);
+                if (staged == null)
+                {
+                    statusText.Foreground = StatusRed;
+                    statusText.Text = err ?? "Invalid extension archive.";
+                    return;
+                }
+                dlg.Close();
+                ConfirmAndInstallStagedPackage(staged);
+            };
+
+            installBtn.Click += async (s, e) =>
+            {
+                string input = (urlBox.Text ?? "").Trim();
+                if (string.IsNullOrEmpty(input))
+                {
+                    statusText.Foreground = StatusRed;
+                    statusText.Text = "Paste a GitHub repository or release URL first.";
+                    return;
+                }
+
+                installBtn.IsEnabled = false;
+                browseBtn.IsEnabled = false;
+                statusText.Foreground = TextSecondary;
+                statusText.Text = "Fetching latest release from GitHub...";
+                try
+                {
+                    var staged = await ExtensionInstaller.StageFromGitHubAsync(input, cts.Token);
+                    dlg.Close();
+                    ConfirmAndInstallStagedPackage(staged);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    statusText.Foreground = StatusRed;
+                    statusText.Text = ex.Message;
+                    installBtn.IsEnabled = true;
+                    browseBtn.IsEnabled = true;
+                }
+            };
+
+            urlBox.Focus();
+            dlg.ShowDialog();
+        }
+
+        private void ConfirmAndInstallStagedPackage(StagedExtensionPackage staged)
+        {
+            if (staged == null) return;
+            using (staged)
+            {
+                var m = staged.Manifest;
+                string details = string.Format(
+                    "Name: {0}\nVersion: {1}\nAuthor: {2}\nID: {3}\nSource: {4}\n\n{5}\n\n" +
+                    "Warning: Add-ons run native .NET code inside RoMulti. Only install extensions from GitHub repositories you trust.",
+                    m.Name,
+                    m.Version,
+                    string.IsNullOrWhiteSpace(m.Author) ? "(unspecified)" : m.Author,
+                    m.Id,
+                    staged.SourceLabel ?? "local archive",
+                    string.IsNullOrWhiteSpace(m.Description) ? "" : m.Description);
+
+                var confirm = MessageBox.Show(
+                    this,
+                    details,
+                    "Confirm Extension Install",
+                    MessageBoxButton.OKCancel,
+                    MessageBoxImage.Question);
+                if (confirm != MessageBoxResult.OK) return;
+
+                string err;
+                var entry = _extensionManager.InstallOrUpdate(staged, out err);
+                if (entry == null)
+                {
+                    MessageBox.Show(this, err ?? "Failed to install extension.", "Install Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+
+                _selectedExtensionId = entry.Record.Id;
+                if (_extensionsTab != null) _extensionsTab.IsChecked = true;
+                RebuildExtensionsSidebar();
+                RefreshSelectedExtensionView();
+            }
+        }
+
+        private async Task CheckAndUpdateExtensionAsync(ManagedExtension entry)
+        {
+            if (entry == null || entry.Record == null || string.IsNullOrWhiteSpace(entry.Record.RepoUrl)) return;
+            Log("INFO", "Checking GitHub updates for " + entry.Record.Name + "...");
+            var check = await ExtensionInstaller.CheckForUpdateAsync(entry.Record.RepoUrl, entry.Record.Version, CancellationToken.None);
+            if (_closed) return;
+
+            if (!string.IsNullOrEmpty(check.Error))
+            {
+                MessageBox.Show(this, "Update check failed:\n" + check.Error, "Check for Updates", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (!check.IsNewer)
+            {
+                MessageBox.Show(this,
+                    string.Format("{0} is already up to date (v{1}).", entry.Record.Name, entry.Record.Version),
+                    "Up to Date",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+                return;
+            }
+
+            try
+            {
+                var staged = await ExtensionInstaller.StageFromGitHubAsync(check.DownloadUrl, CancellationToken.None);
+                if (!_closed) ConfirmAndInstallStagedPackage(staged);
+                else staged.Dispose();
+            }
+            catch (Exception ex)
+            {
+                if (!_closed)
+                    MessageBox.Show(this, "Download failed:\n" + ex.Message, "Update Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private void ConfirmUninstallExtension(ManagedExtension entry)
+        {
+            if (entry == null || entry.Record == null) return;
+            var res = MessageBox.Show(
+                this,
+                string.Format("Uninstall '{0}'?\nThis removes the extension files and its saved configuration folder cleanly.", entry.Record.Name),
+                "Uninstall Extension",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (res != MessageBoxResult.Yes) return;
+
+            string err;
+            if (!_extensionManager.Uninstall(entry.Record.Id, out err))
+            {
+                MessageBox.Show(this, err ?? "Failed to uninstall extension.", "Uninstall Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            if (string.Equals(_selectedExtensionId, entry.Record.Id, StringComparison.OrdinalIgnoreCase))
+                _selectedExtensionId = _extensionManager.Extensions.Count > 0 ? _extensionManager.Extensions[0].Record.Id : null;
+            RebuildExtensionsSidebar();
+            RefreshSelectedExtensionView();
+        }
+
+        private void RestartRoMultiForExtensions()
+        {
+            try
+            {
+                string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                int currentPid = Process.GetCurrentProcess().Id;
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = "--wait-pid " + currentPid,
+                    UseShellExecute = false
+                });
+                _isExiting = true;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Could not restart RoMulti automatically:\n" + ex.Message, "Restart Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+}

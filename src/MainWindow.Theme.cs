@@ -84,6 +84,7 @@ namespace RoMulti
                 color.Apply(dark);
 
             NativeMethods.SetTitleBarTheme(new WindowInteropHelper(this).Handle, dark);
+            NotifyExtensionsThemeChanged();
         }
 
         private static bool ReadDarkTheme()

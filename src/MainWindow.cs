@@ -278,6 +278,7 @@ namespace RoMulti
         {
             string error = await Task.Run(() => RobloxGraphicsSettings.RestorePendingPreset());
             if (error != null && !_closed) Log("WARN", error);
+            InitializeExtensionsHost();
             await RefreshAsync(allowAutoActions: _autoUnlockToggle.IsChecked == true, forceHandleScan: true);
             AfkOptimizer.TrimSelfWorkingSet();
         }
@@ -416,7 +417,7 @@ namespace RoMulti
                 Background = BgSurface,
                 BorderBrush = BorderSubtle,
                 BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(12, 10, 12, 10)
+                Padding = new Thickness(10, 9, 10, 9)
             };
 
             var grid = new Grid();
@@ -436,7 +437,7 @@ namespace RoMulti
                     (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#3B82F6"),
                     (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#1D4ED8"),
                     45),
-                Margin = new Thickness(0, 0, 8, 0),
+                Margin = new Thickness(0, 0, 6, 0),
                 Child = new TextBlock
                 {
                     Text = "R+",
@@ -452,11 +453,11 @@ namespace RoMulti
             left.Children.Add(new TextBlock
             {
                 Text = "RoMulti",
-                FontSize = 15.5,
+                FontSize = 14.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimary,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 12, 0)
+                Margin = new Thickness(0, 0, 8, 0)
             });
 
             var navPill = new Border
@@ -465,23 +466,30 @@ namespace RoMulti
                 BorderBrush = BorderSubtle,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(3),
+                Padding = new Thickness(2),
                 VerticalAlignment = VerticalAlignment.Center
             };
             var navStack = new StackPanel { Orientation = Orientation.Horizontal };
             _windowsTab = CreateSegmentOption("Windows", "WorkspaceView", true);
-            _windowsTab.FontSize = 12.5;
-            _windowsTab.MinWidth = 60;
-            _windowsTab.MinHeight = 27;
-            _windowsTab.Padding = new Thickness(10, 3, 10, 3);
+            _windowsTab.FontSize = 11.5;
+            _windowsTab.MinWidth = 48;
+            _windowsTab.MinHeight = 26;
+            _windowsTab.Padding = new Thickness(7, 3, 7, 3);
             _windowsTab.Margin = new Thickness(0, 0, 2, 0);
             _instancesTab = CreateSegmentOption("Instances", "WorkspaceView", false);
-            _instancesTab.FontSize = 12.5;
-            _instancesTab.MinWidth = 60;
-            _instancesTab.MinHeight = 27;
-            _instancesTab.Padding = new Thickness(10, 3, 10, 3);
+            _instancesTab.FontSize = 11.5;
+            _instancesTab.MinWidth = 48;
+            _instancesTab.MinHeight = 26;
+            _instancesTab.Padding = new Thickness(7, 3, 7, 3);
+            _instancesTab.Margin = new Thickness(0, 0, 2, 0);
+            _extensionsTab = CreateSegmentOption("Extensions", "WorkspaceView", false);
+            _extensionsTab.FontSize = 11.5;
+            _extensionsTab.MinWidth = 48;
+            _extensionsTab.MinHeight = 26;
+            _extensionsTab.Padding = new Thickness(7, 3, 7, 3);
             navStack.Children.Add(_windowsTab);
             navStack.Children.Add(_instancesTab);
+            navStack.Children.Add(_extensionsTab);
             navPill.Child = navStack;
             left.Children.Add(navPill);
 
@@ -495,7 +503,7 @@ namespace RoMulti
                 "Auto-Unlock",
                 ReadBoolSetting("AutoUnlock", false),
                 "Automatically unlock newly launched Roblox accounts for multi-instance");
-            _autoUnlockToggle.Margin = new Thickness(0, 0, 10, 0);
+            _autoUnlockToggle.Margin = new Thickness(0, 0, 6, 0);
             _autoUnlockToggle.Checked += (s, e) =>
             {
                 SaveBoolSetting("AutoUnlock", true);
@@ -514,22 +522,25 @@ namespace RoMulti
             right.Children.Add(_autoUnlockToggle);
 
             _unlockAllBtn = CreateButton("Unlock All", BgElevated, TextPrimary, BorderSubtle, primary: true);
-            _unlockAllBtn.Padding = new Thickness(10, 5, 10, 5);
-            _unlockAllBtn.Margin = new Thickness(0, 0, 6, 0);
+            _unlockAllBtn.FontSize = 11.5;
+            _unlockAllBtn.Padding = new Thickness(7, 4, 7, 4);
+            _unlockAllBtn.Margin = new Thickness(0, 0, 4, 0);
             _unlockAllBtn.ToolTip = "Release Roblox singleton lock so you can launch another account";
             _unlockAllBtn.Click += (s, e) => AwaitUi(UnlockAllAsync());
             right.Children.Add(_unlockAllBtn);
 
             var launchBtn = CreateButton("+ Launch", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue, primary: true);
-            launchBtn.Padding = new Thickness(11, 5, 11, 5);
-            launchBtn.Margin = new Thickness(0, 0, 6, 0);
+            launchBtn.FontSize = 11.5;
+            launchBtn.Padding = new Thickness(8, 4, 8, 4);
+            launchBtn.Margin = new Thickness(0, 0, 4, 0);
             launchBtn.ToolTip = "Launch a new Roblox instance";
             launchBtn.Click += (s, e) => LaunchNewRoblox(forceLowSpec: false);
             right.Children.Add(launchBtn);
 
             var gamesBtn = CreateButton("Games ▾", BgElevated, TextPrimary, BorderSubtle);
-            gamesBtn.Padding = new Thickness(8, 5, 8, 5);
-            gamesBtn.Margin = new Thickness(0, 0, 6, 0);
+            gamesBtn.FontSize = 11.5;
+            gamesBtn.Padding = new Thickness(7, 4, 7, 4);
+            gamesBtn.Margin = new Thickness(0, 0, 4, 0);
             gamesBtn.ToolTip = "Saved Roblox games & Private Server links for 1-click launch";
             _gamesPopup = BuildGamesPopup(gamesBtn);
             gamesBtn.Click += (s, e) => { RebuildGamesBookmarkList(); TogglePopup(_gamesPopup); };
@@ -537,8 +548,9 @@ namespace RoMulti
             right.Children.Add(_gamesPopup);
 
             _antiAfkMenuBtn = CreateButton("Anti-AFK ▾", BgElevated, TextPrimary, BorderSubtle);
-            _antiAfkMenuBtn.Padding = new Thickness(9, 5, 9, 5);
-            _antiAfkMenuBtn.Margin = new Thickness(0, 0, 6, 0);
+            _antiAfkMenuBtn.FontSize = 11.5;
+            _antiAfkMenuBtn.Padding = new Thickness(7, 4, 7, 4);
+            _antiAfkMenuBtn.Margin = new Thickness(0, 0, 4, 0);
             _antiAfkMenuBtn.ToolTip = "Configure Anti-AFK mode (Click Only or Movement Pattern) and interval";
             _antiAfkPopup = BuildAntiAfkPopup(_antiAfkMenuBtn);
             _antiAfkMenuBtn.Click += (s, e) => TogglePopup(_antiAfkPopup);
@@ -546,8 +558,9 @@ namespace RoMulti
             right.Children.Add(_antiAfkPopup);
 
             var settingsBtn = CreateButton("Settings ▾", BgElevated, TextPrimary, BorderSubtle);
-            settingsBtn.Padding = new Thickness(9, 5, 9, 5);
-            settingsBtn.Margin = new Thickness(0, 0, 6, 0);
+            settingsBtn.FontSize = 11.5;
+            settingsBtn.Padding = new Thickness(7, 4, 7, 4);
+            settingsBtn.Margin = new Thickness(0, 0, 4, 0);
             settingsBtn.ToolTip = "AFK window size, Performance Mode, CPU cap, hotkeys, alerts, and window layouts";
             _settingsPopup = BuildSettingsPopup(settingsBtn);
             settingsBtn.Click += (s, e) => TogglePopup(_settingsPopup);
@@ -1300,14 +1313,19 @@ namespace RoMulti
             var pages = new Grid { Margin = new Thickness(14, 12, 14, 12) };
             var windows = BuildWindowOverview();
             var instances = BuildInstanceManagement();
+            var extensions = BuildExtensionsPage();
             instances.Visibility = Visibility.Collapsed;
+            extensions.Visibility = Visibility.Collapsed;
             pages.Children.Add(windows);
             pages.Children.Add(instances);
+            pages.Children.Add(extensions);
 
             _windowsTab.Checked += (s, e) =>
             {
                 instances.Visibility = Visibility.Collapsed;
+                extensions.Visibility = Visibility.Collapsed;
                 windows.Visibility = Visibility.Visible;
+                if (_extensionManager != null) _extensionManager.NotifyActiveSelection(null);
                 UpdateWindowGrid(_latestScan);
                 ResumeWindowsOverview();
             };
@@ -1315,8 +1333,20 @@ namespace RoMulti
             {
                 SuspendWindowsOverview();
                 windows.Visibility = Visibility.Collapsed;
+                extensions.Visibility = Visibility.Collapsed;
                 instances.Visibility = Visibility.Visible;
+                if (_extensionManager != null) _extensionManager.NotifyActiveSelection(null);
                 AwaitUi(RefreshAsync(allowAutoActions: false, forceHandleScan: true));
+            };
+            _extensionsTab.Checked += (s, e) =>
+            {
+                SuspendWindowsOverview();
+                windows.Visibility = Visibility.Collapsed;
+                instances.Visibility = Visibility.Collapsed;
+                extensions.Visibility = Visibility.Visible;
+                RebuildExtensionsSidebar();
+                RefreshSelectedExtensionView();
+                if (_extensionManager != null) _extensionManager.NotifyActiveSelection(_selectedExtensionId);
             };
 
             return pages;
@@ -1957,6 +1987,7 @@ namespace RoMulti
                 }
 
                 _latestScan = scanned;
+                NotifyExtensionsInstancesUpdated(scanned);
 
                 bool performanceMode = _performanceModeToggle.IsChecked == true;
                 await UpdatePerformancePrioritiesAsync(scanned, performanceMode);
@@ -3270,10 +3301,30 @@ namespace RoMulti
 
         private async Task<bool> RunScheduledAntiAfkPulseAsync(InstanceRole role, CancellationToken cancellation)
         {
-            var targets = _latestScan.Where(x => x.Role == role && IsAntiAfkEligible(x)).ToList();
-            var mode = _antiAfkMode;
-            var result = await Task.Run(() =>
-                AntiAfkKeeper.ExecutePulse(targets, mode, true, role == InstanceRole.Main, cancellation));
+            IDisposable focusLease;
+            if (!_extensionFocusLock.TryAcquire("anti-afk", "Scheduled Anti-AFK pulse", out focusLease))
+            {
+                DateTime retryAt = DateTime.UtcNow.AddSeconds(15);
+                if (role == InstanceRole.Main) _nextMainPulseUtc = retryAt;
+                else _nextAfkPulseUtc = retryAt;
+                return false;
+            }
+
+            AntiAfkPulseResult result;
+            try
+            {
+                var targets = _latestScan.Where(x => x.Role == role && IsAntiAfkEligible(x)).ToList();
+                var mode = _antiAfkMode;
+                Action<int, Func<bool>> focusHook = _extensionManager != null
+                    ? (Action<int, Func<bool>>)_extensionManager.NotifyAntiAfkInstanceFocused
+                    : null;
+                result = await Task.Run(() =>
+                    AntiAfkKeeper.ExecutePulse(targets, mode, true, role == InstanceRole.Main, cancellation, focusHook));
+            }
+            finally
+            {
+                focusLease.Dispose();
+            }
             if (PauseAfterFocusRestoreFailure(result)) return false;
             if (cancellation.IsCancellationRequested) return false;
 
@@ -3301,14 +3352,25 @@ namespace RoMulti
                 return;
             }
 
+            IDisposable focusLease;
+            if (!_extensionFocusLock.TryAcquire("anti-afk", "Manual Anti-AFK pulse", out focusLease))
+            {
+                Log("WARN", "Another extension is currently using window focus. Try again in a moment.");
+                return;
+            }
+
+            using (focusLease)
             using (var pulse = new CancellationTokenSource())
             {
                 _antiAfkPulseCancellation = pulse;
                 try
                 {
                     var mode = _antiAfkMode;
+                    Action<int, Func<bool>> focusHook = _extensionManager != null
+                        ? (Action<int, Func<bool>>)_extensionManager.NotifyAntiAfkInstanceFocused
+                        : null;
                     var result = await Task.Run(() =>
-                        AntiAfkKeeper.ExecutePulse(targets, mode, false, true, pulse.Token));
+                        AntiAfkKeeper.ExecutePulse(targets, mode, false, true, pulse.Token, focusHook));
                     if (!PauseAfterFocusRestoreFailure(result) && !pulse.IsCancellationRequested)
                     {
                         Log(result.Interrupted || result.FocusFailedCount > 0 || result.InputFailedCount > 0 ? "WARN" : "OK",
@@ -3482,7 +3544,8 @@ namespace RoMulti
             bool keepInTray = !_isExiting && (
                 _autoUnlockToggle.IsChecked == true ||
                 (_antiAfkEnabledToggle != null && _antiAfkEnabledToggle.IsChecked == true) ||
-                _instanceStates.Values.Any(s => s.Role == InstanceRole.AfkSaver));
+                _instanceStates.Values.Any(s => s.Role == InstanceRole.AfkSaver) ||
+                (_extensionManager != null && _extensionManager.HasActiveBackgroundWork));
 
             if (keepInTray)
             {
@@ -3503,6 +3566,7 @@ namespace RoMulti
             }
 
             _closed = true;
+            if (_extensionManager != null) _extensionManager.Dispose();
             UnregisterGlobalHotkeys();
             PersistInstanceSession();
             string restoreError = RobloxGraphicsSettings.RestorePendingPreset(closing: true);
