@@ -196,6 +196,34 @@ namespace RoMulti
             Check(dc.PulsedCount == 0 && NativeMethods.InputsSent == 0 && NativeMethods.FocusRestores == 0 &&
                 PhysicalInputMonitor.CreatedCount == 0,
                 "A disconnected client never receives a pulse or installs OS hooks");
+
+            first.IsDisconnected = false;
+            NativeMethods.Reset(0);
+            IntPtr fgInsideHook = IntPtr.Zero;
+            int hookPid = 0;
+            var hooked = AntiAfkKeeper.ExecutePulse(new[] { first }, AntiAfkMode.ClickOnly, false, false,
+                default(System.Threading.CancellationToken),
+                (pid, canContinue) =>
+                {
+                    hookPid = pid;
+                    fgInsideHook = NativeMethods.GetForegroundWindow();
+                    throw new InvalidOperationException("extension-hook-boom");
+                });
+            Check(hooked.PulsedCount == 1 && !hooked.FocusRestoreFailed &&
+                hookPid == 10 && fgInsideHook == new IntPtr(10) &&
+                NativeMethods.GetForegroundWindow() == new IntPtr(20),
+                "Throwing onInstanceFocused hook runs in-focus and still restores original foreground");
+
+            NativeMethods.Reset(0);
+            IntPtr fgDuringBorrow = IntPtr.Zero;
+            bool borrowed = AntiAfkKeeper.BorrowWindowFocus(new IntPtr(10), 10, 0, canContinue =>
+            {
+                fgDuringBorrow = NativeMethods.GetForegroundWindow();
+                return canContinue();
+            });
+            Check(borrowed && fgDuringBorrow == new IntPtr(10) &&
+                NativeMethods.GetForegroundWindow() == new IntPtr(20),
+                "BorrowWindowFocus activates target window and restores original foreground");
         }
     }
 }
