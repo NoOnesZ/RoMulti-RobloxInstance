@@ -28,6 +28,8 @@ namespace RoMulti
             Run("ExtensionManager loads in-memory DLL, defers CreateView, and uninstalls without file lock", TestLoadInMemoryAndUninstallWithoutFileLock);
             Run("ExtensionManager flags PendingRestart on same-session update and reinstall", TestSameSessionReinstallAndUpdateFlagsPendingRestart);
             Run("ExtensionManager isolates throwing extensions without affecting healthy addons", TestFaultyExtensionIsolated);
+            Run("ExtensionFocusLock enforces non-blocking mutual exclusion", TestFocusLockMutualExclusion);
+            Run("ExtensionHostContext refuses docked window and busy-lock borrows", TestHostFocusBorrowGuards);
             return _failures == 0 ? 0 : 1;
         }
 
@@ -451,6 +453,62 @@ namespace FaultyNs {
                 Assert(healthy.Status == ExtensionRuntimeStatus.Active,
                     "Expected healthy addon to stay Active despite sibling failure");
                 Assert(mgr.HasActiveBackgroundWork, "Expected healthy addon background work reported safely");
+            }
+        }
+
+        private static void TestFocusLockMutualExclusion()
+        {
+            var focusLock = new ExtensionFocusLock();
+            IDisposable lease1;
+            IDisposable lease2;
+            Assert(focusLock.TryAcquire("anti-afk", "pulse", out lease1) && lease1 != null && focusLock.IsLocked,
+                "Expected first focus lock acquire to succeed");
+            Assert(!focusLock.TryAcquire("clover", "peek", out lease2) && lease2 == null,
+                "Expected second concurrent acquire to fail");
+            lease1.Dispose();
+            lease1.Dispose(); // idempotent
+            Assert(!focusLock.IsLocked, "Expected lock released after dispose");
+            Assert(focusLock.TryAcquire("clover", "peek", out lease2) && lease2 != null,
+                "Expected acquire to succeed after release");
+            lease2.Dispose();
+        }
+
+        private static void TestHostFocusBorrowGuards()
+        {
+            var focusLock = new ExtensionFocusLock();
+            var instances = new List<ExtensionInstanceSnapshot>
+            {
+                new ExtensionInstanceSnapshot { ProcessId = 100, WindowHandle = new IntPtr(100), Label = "Docked", IsDocked = true },
+                new ExtensionInstanceSnapshot { ProcessId = 101, WindowHandle = new IntPtr(101), Label = "Scout", IsDocked = false, IsAfkSaver = true }
+            };
+            var host = new ExtensionHostContext(
+                "clover",
+                "Clover",
+                Path.Combine(_workRoot, "host-data"),
+                focusLock,
+                () => instances.AsReadOnly(),
+                () => new ExtensionThemePalette { IsDark = true },
+                () => "",
+                pid => false,
+                (l, m) => { },
+                (t, m, w) => { });
+
+            bool callbackRan = false;
+            Assert(!host.TryBorrowInstanceFocus(100, "peek", 0, can => { callbackRan = true; return true; }),
+                "Expected docked window borrow to be refused");
+            Assert(!callbackRan, "Expected docked window callback not invoked");
+
+            IDisposable held;
+            Assert(focusLock.TryAcquire("anti-afk", "pulse", out held), "Expected anti-afk lock");
+            try
+            {
+                Assert(!host.TryBorrowInstanceFocus(101, "peek", 0, can => { callbackRan = true; return true; }),
+                    "Expected busy-lock borrow to be refused");
+                Assert(!callbackRan, "Expected busy-lock callback not invoked");
+            }
+            finally
+            {
+                held.Dispose();
             }
         }
     }

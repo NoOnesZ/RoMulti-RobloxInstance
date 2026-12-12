@@ -119,7 +119,8 @@ namespace RoMulti
             AntiAfkMode mode,
             bool respectActiveUser,
             bool allowMainRole,
-            CancellationToken cancellation = default(CancellationToken))
+            CancellationToken cancellation = default(CancellationToken),
+            Action<int, Func<bool>> onInstanceFocused = null)
         {
             var result = new AntiAfkPulseResult();
             if (targetInstances == null || targetInstances.Count == 0)
@@ -176,14 +177,89 @@ namespace RoMulti
                 }
 
                 return ExecutePulseCore(targetInstances, mode, allowMainRole, cancellation,
-                    activity, expectedForeground, originalOwner, result);
+                    activity, expectedForeground, originalOwner, result, onInstanceFocused);
+            }
+        }
+
+        public static bool BorrowWindowFocus(
+            IntPtr hwnd,
+            int pid,
+            int minIdleMs,
+            Func<Func<bool>, bool> onFocused,
+            CancellationToken cancellation = default(CancellationToken))
+        {
+            if (hwnd == IntPtr.Zero || pid <= 0 || onFocused == null || cancellation.IsCancellationRequested)
+                return false;
+            if (minIdleMs > 0 && IsUserActivelyHoldingInput(minIdleMs))
+                return false;
+
+            uint targetOwner;
+            if (NativeMethods.GetWindowThreadProcessId(hwnd, out targetOwner) == 0 || targetOwner != (uint)pid)
+                return false;
+
+            IntPtr expectedForeground = NativeMethods.GetForegroundWindow();
+            uint originalOwner;
+            if (expectedForeground == IntPtr.Zero ||
+                NativeMethods.GetWindowThreadProcessId(expectedForeground, out originalOwner) == 0)
+                return false;
+
+            using (var activity = new PhysicalInputMonitor())
+            {
+                if (!activity.IsAvailable || cancellation.IsCancellationRequested || activity.HasPhysicalInput())
+                    return false;
+
+                bool minimized = NativeMethods.IsIconic(hwnd);
+                NativeMethods.POINT cursor;
+                bool hadCursor = NativeMethods.GetCursorPos(out cursor);
+                Func<bool> canBorrow = () => !cancellation.IsCancellationRequested && !activity.HasPhysicalInput();
+
+                if (!EnsureWindowFocused(hwnd, expectedForeground, canBorrow))
+                {
+                    if (OwnsForeground(hwnd, pid) && expectedForeground != hwnd)
+                        RestoreBorrowedFocus(hwnd, pid, expectedForeground, originalOwner, minimized);
+                    uint checkOwner;
+                    if (minimized && !NativeMethods.IsIconic(hwnd) && !OwnsForeground(hwnd, pid) &&
+                        NativeMethods.GetWindowThreadProcessId(hwnd, out checkOwner) != 0 && checkOwner == (uint)pid)
+                        NativeMethods.ShowWindowAsync(hwnd, NativeMethods.SW_SHOWMINNOACTIVE);
+                    return false;
+                }
+
+                Func<bool> canContinue = () => !cancellation.IsCancellationRequested &&
+                    !activity.HasPhysicalInput() && OwnsForeground(hwnd, pid);
+                bool settled = false;
+                bool completed = false;
+                try
+                {
+                    settled = WaitForFocus(minimized ? 260 : 90, canContinue);
+                    if (settled)
+                    {
+                        try { completed = onFocused(canContinue); }
+                        catch { completed = false; }
+                    }
+                }
+                finally
+                {
+                    if (OwnsForeground(hwnd, pid))
+                    {
+                        if (settled && canContinue() && hadCursor)
+                            MoveCursor(cursor);
+                        if (expectedForeground != hwnd)
+                        {
+                            RestoreBorrowedFocus(hwnd, pid, expectedForeground, originalOwner, minimized);
+                            if (minimized && NativeMethods.GetForegroundWindow() == expectedForeground)
+                                NativeMethods.ShowWindowAsync(hwnd, NativeMethods.SW_SHOWMINNOACTIVE);
+                        }
+                    }
+                }
+                return completed;
             }
         }
 
         private static AntiAfkPulseResult ExecutePulseCore(
             IList<RobloxInstanceInfo> targetInstances, AntiAfkMode mode, bool allowMainRole,
             CancellationToken cancellation, PhysicalInputMonitor activity,
-            IntPtr expectedForeground, uint originalOwner, AntiAfkPulseResult result)
+            IntPtr expectedForeground, uint originalOwner, AntiAfkPulseResult result,
+            Action<int, Func<bool>> onInstanceFocused)
         {
             foreach (var inst in targetInstances)
             {
@@ -248,6 +324,11 @@ namespace RoMulti
                         TraceFocus(inst.ProcessId, "input " + effectiveMode);
                         completed = PulseFocusedWindow(hwnd, effectiveMode, inst.ProcessId, canContinue);
                         TraceFocus(inst.ProcessId, completed ? "input completed" : "input stopped");
+                        if (completed && onInstanceFocused != null && canContinue())
+                        {
+                            try { onInstanceFocused(inst.ProcessId, canContinue); }
+                            catch { }
+                        }
                     }
                 }
                 finally
