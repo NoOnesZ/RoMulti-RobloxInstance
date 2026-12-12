@@ -63,7 +63,7 @@ namespace RoMulti
                 keyboard = SetWindowsHookEx(WH_KEYBOARD_LL, keyboardCallback, module, 0);
                 mouse = SetWindowsHookEx(WH_MOUSE_LL, mouseCallback, module, 0);
                 _available = keyboard != IntPtr.Zero && mouse != IntPtr.Zero;
-                _ready.Set();
+                SafeSetReady();
 
                 if (!_available || Thread.VolatileRead(ref _disposed) != 0) return;
 
@@ -75,7 +75,7 @@ namespace RoMulti
             catch
             {
                 _available = false;
-                _ready.Set();
+                SafeSetReady();
             }
             finally
             {
@@ -108,6 +108,12 @@ namespace RoMulti
             return CallNextHookEx(IntPtr.Zero, code, message, data);
         }
 
+        private void SafeSetReady()
+        {
+            try { _ready.Set(); }
+            catch (ObjectDisposedException) { }
+        }
+
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -116,10 +122,15 @@ namespace RoMulti
             if (tid != 0)
                 PostThreadMessage(tid, WM_QUIT, UIntPtr.Zero, IntPtr.Zero);
 
+            bool joined = true;
             if (_thread.IsAlive && Thread.CurrentThread != _thread)
-                _thread.Join(1500);
+                joined = _thread.Join(1500);
 
-            _ready.Dispose();
+            if (joined)
+            {
+                try { _ready.Dispose(); }
+                catch (ObjectDisposedException) { }
+            }
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]

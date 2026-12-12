@@ -11,21 +11,30 @@ updated: 2026-12-13
 
 Kembali ke [[00 - RoMulti Home]] · Status aktif: [[01 - Current State]].
 
+## Unreleased (Post-v1.5.0 Deep Audit & Polish — 2026-12-13)
+- **RoMulti Core (`D:\Roblox\Romulti\RoMulti`):**
+  - **Fix Multi-Scout & Anti-AFK Idle Starvation:** `AntiAfkKeeper.BorrowWindowFocus` melestarikan jam idle desktop asli melintasi `SendInput` sintetis (`SyntheticIdleLock`) agar Clover Auto-Peek tidak mereset jam idle Scout #2 maupun Anti-AFK 120 detik.
+  - **Updater & Installer Security Hardening:** Validasi header PE x64 penuh (`MZ`/`PE\0\0`/`0x8664`) + `RollbackSwap` di `AppUpdater`; validasi slug/port/UserInfo/URL + streaming cancelable/timeout 60s + `ContentLength` 25 MB + rollback penuh di `ExtensionInstaller`; `OnAssemblyResolve` scoped & marshal `Dispose()` fault ke UI thread di `ExtensionManager`.
+  - **Runtime & UI Polish:** Fix double-free `QueryObjectString` (`RobloxHandleEngine`), fix shutdown race `PhysicalInputMonitor`, satukan semua restart ke `RestartSelf` (`--wait-pid`), `LaunchNewRobloxAsync` non-blocking, horizontal `ScrollBar` template, dark title bar modal Add Extension, guard per-ID update, ekstraksi `AppRegistry`, pembersihan dead code & file usang (`.superpowers/`, `docs/superpowers/`, `build/RoMulti-1.4.1-x64.zip`), dan update `app.manifest` ke `1.5.0.0` + `README.md`.
+- **Clover Event Watcher (`D:\Roblox\Romulti\CloverEventWatcher`):**
+  - Thread-safety `_config` & `_scanTimer`, cache `(Length, LastWriteUtc)` pada `RobloxLogTracker`, skip OCR/Auto-Peek di Clover Library (`14891672511`), kirim map-change lokal meski webhook kosong, tight event-box crop (`CropEventBoxFromCapture`) dengan guard span `DualAuto`, multi-user + `<@&roleId>` mentions, `CloverView.Detach()` saat `Dispose()`, preservasi custom scan interval, `.ConfigureAwait(false)` + exception-safety `Bitmap`/`LockBits` + pembersihan dead code di `ChatOcrEngine`.
+- **Verifikasi:** `RoMulti/test.ps1` **58/58 PASS**, `CloverEventWatcher/test.ps1` **16/16 PASS**, `LayoutCheck.exe` (`980px`) **PASS**, dan `CloverE2E.exe` **PASS**.
+
 ## v1.5.0 (2026-12-13 — Current GitHub Release)
 - **In-App GitHub Self-Updater (`AppUpdater.cs`):**
   - Pengecekan otomatis ringan saat startup ke `NoOnesZ/RoMulti-RobloxInstance` (non-blocking, diam saat offline) + tombol manual **`Check for Updates`** di menu **Settings ▾** + tombol **`Update vX.Y.Z`** di bottom status bar saat ada rilis baru.
-  - Download aset `.exe` (atau ekstrak `RoMulti.exe` dari `.zip` rilis) hanya dari host HTTPS GitHub allowlisted, validasi PE header `MZ`, rename-swap atomik (`RoMulti.exe` → `.old`, auto-rollback bila gagal), restart otomatis `--wait-pid <pid> --cleanup-old`, menjaga Registry & folder `Extensions` tetap utuh.
+  - Download aset `.exe` (atau ekstrak `RoMulti.exe` dari `.zip` rilis) hanya dari host HTTPS GitHub allowlisted, validasi PE header `MZ`, rename-swap atomik (`RoMulti.exe` → `.old`, auto-rollback bila gagal), restart otomatis `--wait-pid <pid>`, menjaga Registry & folder `Extensions` tetap utuh.
 - **Native `.NET` Extensions System (`Extensions` Tab):**
   - Tab baru `Extensions` di top bar (`Windows | Instances | Extensions`, terverifikasi bebas clipping di `MinWidth = 980px`) dengan layout master-detail menyatu dan dukungan live Dark/Light theme.
   - Install add-on langsung dari **link GitHub** (repo URL, release tag URL, atau direct `.zip` asset dengan HTTPS host allowlist) maupun file `.zip` lokal, dilengkapi validasi `manifest.json`, proteksi zip-slip, batas 25 MB / 200 file, dan dialog konfirmasi trust.
   - Loader DLL in-memory (`Assembly.Load(File.ReadAllBytes(...))`) sehingga **Uninstall** langsung menghapus seluruh folder add-on tanpa file-lock; **Update** mempertahankan `data/` dan menyediakan tombol 1-klik **Restart RoMulti** (`--wait-pid`) bila versi lama sempat dimuat di sesi tersebut.
   - `IRoMultiHost` v1 dengan shared `ExtensionFocusLock`, `TryBorrowInstanceFocus` (dilindungi `IsDocked` + `PhysicalInputMonitor`), hook `AntiAfkInstanceFocused` di jendela fokus yang sama (tanpa *double flash*), serta `HasActiveBackgroundWork` agar klik `X` otomatis sembunyi ke System Tray saat add-on aktif.
-- **Standalone Clover Event Watcher Add-On (`D:\Roblox\Romulti\CloverEventWatcher` v1.0.0):**
-  - Dipisah bersih dari `EventDetector/Legacy-Windows` menjadi proyek add-on mandiri siap rilis GitHub (`CloverEventWatcher-1.0.0.zip`), tanpa menambah ketergantungan WinRT/OCR ke `RoMulti.exe` inti (~379 KB).
-  - Mempertahankan penuh WinRT 2-pass color-isolation OCR, DualAuto Kingdom/Jungle, 30+ rules Clover, Discord Rich Embed + screenshot, map-change / Clover Library alert, Smart Auto-Peek (via host `TryBorrowInstanceFocus`), `WakeChatOnAntiAfk` (via host `AntiAfkInstanceFocused`), serta tombol `Import Legacy Config...`.
-- **Verifikasi:** `RoMulti/test.ps1` **56/56 PASS**, `CloverEventWatcher/test.ps1` **11/11 PASS**, plus uji E2E load `CloverEventWatcher-1.0.0.zip` → render WPF `CloverView` → toggle Watcher → zero-lock Uninstall **PASS**.
+- **Standalone Clover Event Watcher Add-On (`NoOnesZ/Clover-Retribution-Event-Watcher` `v1.6.0`):**
+  - Dipisah bersih dari `EventDetector/Legacy-Windows` menjadi proyek add-on mandiri siap rilis GitHub (`CloverEventWatcher-Extension-1.6.0.zip`, mempertahankan `Android/` di repo GitHub), tanpa menambah ketergantungan WinRT/OCR ke `RoMulti.exe` inti.
+  - Mempertahankan penuh WinRT multi-pass color-isolation OCR, DualAuto Kingdom/Jungle, 30+ rules Clover, Discord Rich Embed + screenshot, map-change / Clover Library alert, Smart Auto-Peek (via host `TryBorrowInstanceFocus`), `WakeChatOnAntiAfk` (via host `AntiAfkInstanceFocused`), serta tombol `Import Legacy Config...`.
+- **Verifikasi Rilis:** `RoMulti/test.ps1` **56/56 PASS**, `CloverEventWatcher/test.ps1` **11/11 PASS**, plus uji E2E load ZIP → render WPF `CloverView` → toggle Watcher → zero-lock Uninstall **PASS**.
 
-## v1.4.1 (2026-12-12 — Current GitHub Release)
+## v1.4.1 (2026-12-12)
 - **Physical Input Guard & Fokus Anti-AFK:** `PhysicalInputMonitor` menjalankan hook `WH_KEYBOARD_LL`/`WH_MOUSE_LL` di thread message-pump khusus (`GetMessage`) agar input desktop & `SendInput` tidak pernah tersendat, mengabaikan `WM_KEYUP` & injected flags, hanya memasang hook jika ada target aktif non-DC, dan melaporkan kegagalan restore fokus dengan akurat.
 - **Atomic Graphics Recovery:** Mempertahankan backup valid selama XML aktif belum siap, mengarantina backup korup ke `.invalid-*`, dan mempertahankan pesan error karantina saat retry.
 - **Multi-Instance Log Watcher:** Pencocokan log multi-instance anti-stranding + tie-breaker deterministik, mempertahankan `PlaceId`/`DC` saat log lama di-prune, dan skip baris panjang >512 KB tanpa macet.

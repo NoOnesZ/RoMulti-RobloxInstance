@@ -15,11 +15,8 @@ namespace RoMulti
 {
     public sealed partial class MainWindow
     {
-        private const string AppFontName = "Segoe UI";
-        private const string MonoFontName = "Consolas";
-        private const string ThemeRegistryPath = @"Software\RoMulti";
-        private static readonly FontFamily AppFont = new FontFamily(AppFontName);
-        private static readonly FontFamily MonoFont = new FontFamily(MonoFontName);
+        private static readonly FontFamily AppFont = new FontFamily("Segoe UI");
+        private static readonly FontFamily MonoFont = new FontFamily("Consolas");
         private static readonly SolidColorBrush ActionBlue = MakeColorBrush("#2563EB");
 
         private readonly List<ThemeColor> _themeColors = new List<ThemeColor>();
@@ -94,26 +91,13 @@ namespace RoMulti
 
         private static object ReadRegValue(string name)
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(ThemeRegistryPath))
-                    return key == null ? null : key.GetValue(name);
-            }
-            catch (IOException) { return null; }
-            catch (UnauthorizedAccessException) { return null; }
-            catch (SecurityException) { return null; }
+            return AppRegistry.ReadValue(name);
         }
 
         private void SaveRegValue(string name, object value, RegistryValueKind kind)
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.CreateSubKey(ThemeRegistryPath))
-                    key.SetValue(name, value, kind);
-            }
-            catch (IOException) { Log("WARN", "Could not save setting: " + name); }
-            catch (UnauthorizedAccessException) { Log("WARN", "Could not save setting: " + name); }
-            catch (SecurityException) { Log("WARN", "Could not save setting: " + name); }
+            if (!AppRegistry.WriteValue(name, value, kind))
+                Log("WARN", "Could not save setting: " + name);
         }
 
         private static bool ReadBoolSetting(string name, bool defaultValue)
@@ -178,7 +162,7 @@ namespace RoMulti
             tooltipStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(9, 5, 9, 5)));
             Resources.Add(typeof(ToolTip), tooltipStyle);
 
-            // Modern slim rounded ScrollBar style (live-bound to theme brushes via Foreground/BorderBrush)
+            // Modern slim rounded ScrollBar style supporting both Vertical and Horizontal orientations
             var sbStyle = new Style(typeof(ScrollBar));
             sbStyle.Setters.Add(new Setter(FrameworkElement.WidthProperty, 8.0));
             sbStyle.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 8.0));
@@ -186,12 +170,7 @@ namespace RoMulti
             sbStyle.Setters.Add(new Setter(Control.BorderBrushProperty, BorderSubtle));
             sbStyle.Setters.Add(new Setter(Control.ForegroundProperty, TextSecondary));
 
-            const string sbTemplateXaml =
-                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>" +
-                "  <Track x:Name='PART_Track' IsDirectionReversed='True'>" +
-                "    <Track.DecreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageUpCommand'/></Track.DecreaseRepeatButton>" +
-                "    <Track.IncreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageDownCommand'/></Track.IncreaseRepeatButton>" +
-                "    <Track.Thumb>" +
+            const string sbThumbXaml =
                 "      <Thumb>" +
                 "        <Thumb.Template>" +
                 "          <ControlTemplate TargetType='Thumb'>" +
@@ -203,11 +182,34 @@ namespace RoMulti
                 "            </ControlTemplate.Triggers>" +
                 "          </ControlTemplate>" +
                 "        </Thumb.Template>" +
-                "      </Thumb>" +
-                "    </Track.Thumb>" +
+                "      </Thumb>";
+
+            const string sbVertTemplateXaml =
+                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>" +
+                "  <Track x:Name='PART_Track' IsDirectionReversed='True'>" +
+                "    <Track.DecreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageUpCommand'/></Track.DecreaseRepeatButton>" +
+                "    <Track.IncreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageDownCommand'/></Track.IncreaseRepeatButton>" +
+                "    <Track.Thumb>" + sbThumbXaml + "</Track.Thumb>" +
                 "  </Track>" +
                 "</ControlTemplate>";
-            sbStyle.Setters.Add(new Setter(Control.TemplateProperty, System.Windows.Markup.XamlReader.Parse(sbTemplateXaml)));
+
+            const string sbHorizTemplateXaml =
+                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>" +
+                "  <Track x:Name='PART_Track' IsDirectionReversed='False'>" +
+                "    <Track.DecreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageLeftCommand'/></Track.DecreaseRepeatButton>" +
+                "    <Track.IncreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageRightCommand'/></Track.IncreaseRepeatButton>" +
+                "    <Track.Thumb>" + sbThumbXaml + "</Track.Thumb>" +
+                "  </Track>" +
+                "</ControlTemplate>";
+
+            sbStyle.Setters.Add(new Setter(Control.TemplateProperty, System.Windows.Markup.XamlReader.Parse(sbVertTemplateXaml)));
+            var horizTrigger = new Trigger { Property = ScrollBar.OrientationProperty, Value = Orientation.Horizontal };
+            horizTrigger.Setters.Add(new Setter(FrameworkElement.WidthProperty, double.NaN));
+            horizTrigger.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 0.0));
+            horizTrigger.Setters.Add(new Setter(FrameworkElement.HeightProperty, 8.0));
+            horizTrigger.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 8.0));
+            horizTrigger.Setters.Add(new Setter(Control.TemplateProperty, System.Windows.Markup.XamlReader.Parse(sbHorizTemplateXaml)));
+            sbStyle.Triggers.Add(horizTrigger);
             Resources.Add(typeof(ScrollBar), sbStyle);
 
             // Live theme resources for XAML ControlTemplates (ComboBox popup & hover states)

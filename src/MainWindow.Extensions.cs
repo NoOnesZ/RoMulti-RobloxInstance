@@ -1,12 +1,12 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 using RoMulti.Extensions;
@@ -17,12 +17,20 @@ namespace RoMulti
     public sealed partial class MainWindow
     {
         private readonly ExtensionFocusLock _extensionFocusLock = new ExtensionFocusLock();
+        private readonly HashSet<string> _updatingExtensionIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private ExtensionManager _extensionManager;
         private RadioButton _extensionsTab;
         private StackPanel _extensionsListPanel;
         private Border _extensionsRestartBanner;
         private ContentControl _extensionContentHost;
         private string _selectedExtensionId;
+
+        private void LogFromAnyThread(string level, string message)
+        {
+            if (_closed) return;
+            if (Dispatcher.CheckAccess()) Log(level, message);
+            else Dispatcher.BeginInvoke((Action)(() => { if (!_closed) Log(level, message); }));
+        }
 
         private ExtensionThemePalette BuildCurrentThemePalette()
         {
@@ -76,15 +84,15 @@ namespace RoMulti
 
         private void InitializeExtensionsHost()
         {
-            if (_extensionManager != null) return;
+            if (_extensionManager != null || _closed) return;
             _extensionManager = new ExtensionManager(
                 ExtensionInstaller.GetDefaultExtensionsRoot(),
                 CreateExtensionHostContext,
-                (lvl, msg) =>
+                LogFromAnyThread,
+                action =>
                 {
-                    if (_closed) return;
-                    if (Dispatcher.CheckAccess()) Log(lvl, msg);
-                    else Dispatcher.BeginInvoke((Action)(() => { if (!_closed) Log(lvl, msg); }));
+                    if (_closed) action();
+                    else Dispatcher.BeginInvoke(action);
                 });
 
             _extensionManager.ExtensionFaulted += _ =>
@@ -93,8 +101,7 @@ namespace RoMulti
                 Dispatcher.BeginInvoke((Action)(() =>
                 {
                     if (_closed) return;
-                    RebuildExtensionsSidebar();
-                    RefreshSelectedExtensionView();
+                    SyncSelectedExtensionUi();
                 }));
             };
 
@@ -103,9 +110,7 @@ namespace RoMulti
             if (_selectedExtensionId == null && _extensionManager.Extensions.Count > 0)
                 _selectedExtensionId = _extensionManager.Extensions[0].Record.Id;
 
-            UpdateExtensionsTabHeader();
-            RebuildExtensionsSidebar();
-            RefreshSelectedExtensionView();
+            SyncSelectedExtensionUi();
         }
 
         private IRoMultiHost CreateExtensionHostContext(InstalledExtensionRecord record, string dataDir)
@@ -125,12 +130,7 @@ namespace RoMulti
                     return IsWindowOwnedBy(inst.WindowHandle, inst.ProcessId) &&
                         RobloxHandleEngine.FocusWindow(inst.WindowHandle);
                 },
-                (lvl, msg) =>
-                {
-                    if (_closed) return;
-                    if (Dispatcher.CheckAccess()) Log(lvl, msg);
-                    else Dispatcher.BeginInvoke((Action)(() => { if (!_closed) Log(lvl, msg); }));
-                },
+                LogFromAnyThread,
                 (title, msg, isWarn) =>
                 {
                     if (_closed) return;
@@ -141,7 +141,8 @@ namespace RoMulti
                     };
                     if (Dispatcher.CheckAccess()) show();
                     else Dispatcher.BeginInvoke(show);
-                });
+                },
+                _shutdownCts.Token);
         }
 
         private void NotifyExtensionsInstancesUpdated(List<RobloxInstanceInfo> scanned)
@@ -163,22 +164,20 @@ namespace RoMulti
             _extensionsTab.Content = count > 0 ? ("Extensions (" + count + ")") : "Extensions";
         }
 
+        private void SyncSelectedExtensionUi()
+        {
+            RebuildExtensionsSidebar();
+            RefreshSelectedExtensionView();
+            if (_extensionManager != null && _extensionsTab != null && _extensionsTab.IsChecked == true)
+                _extensionManager.NotifyActiveSelection(_selectedExtensionId);
+        }
+
         private UIElement BuildExtensionsPage()
         {
             var layout = new Grid();
             layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(272) });
             layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
             layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            // Left sidebar: installed add-ons + Add button
-            var sidebarCard = new Border
-            {
-                Background = BgSurface,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(12)
-            };
 
             var sideGrid = new Grid();
             sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -245,21 +244,12 @@ namespace RoMulti
             Grid.SetRow(sideScroll, 2);
             sideGrid.Children.Add(sideScroll);
 
-            sidebarCard.Child = sideGrid;
+            var sidebarCard = CreateSurfaceCard(sideGrid, new Thickness(12), new Thickness(0));
             Grid.SetColumn(sidebarCard, 0);
             layout.Children.Add(sidebarCard);
 
-            // Right workspace: active extension view or status card
-            var contentCard = new Border
-            {
-                Background = BgSurface,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(14)
-            };
             _extensionContentHost = new ContentControl();
-            contentCard.Child = _extensionContentHost;
+            var contentCard = CreateSurfaceCard(_extensionContentHost, new Thickness(14), new Thickness(0));
             Grid.SetColumn(contentCard, 2);
             layout.Children.Add(contentCard);
 
@@ -366,14 +356,15 @@ namespace RoMulti
                     string err;
                     _extensionManager.SetEnabled(id, enableToggle.IsChecked == true, out err);
                     if (!string.IsNullOrEmpty(err)) Log("WARN", err);
-                    RebuildExtensionsSidebar();
-                    RefreshSelectedExtensionView();
+                    SyncSelectedExtensionUi();
                 };
                 controls.Children.Add(enableToggle);
 
                 if (!string.IsNullOrWhiteSpace(item.Record.RepoUrl))
                 {
-                    var updBtn = CreateButton("Update", BgSurface, AccentBlue, BorderSubtle);
+                    bool busyUpdating = _updatingExtensionIds.Contains(id);
+                    var updBtn = CreateButton(busyUpdating ? "..." : "Update", BgSurface, AccentBlue, BorderSubtle);
+                    updBtn.IsEnabled = !busyUpdating;
                     updBtn.Padding = new Thickness(7, 2, 7, 2);
                     updBtn.FontSize = 11;
                     updBtn.Margin = new Thickness(0, 0, 4, 0);
@@ -398,10 +389,7 @@ namespace RoMulti
         private void SelectExtension(string id)
         {
             _selectedExtensionId = id;
-            if (_extensionManager != null)
-                _extensionManager.NotifyActiveSelection(id);
-            RebuildExtensionsSidebar();
-            RefreshSelectedExtensionView();
+            SyncSelectedExtensionUi();
         }
 
         private void RefreshSelectedExtensionView()
@@ -443,8 +431,7 @@ namespace RoMulti
                     {
                         string err;
                         _extensionManager.SetEnabled(entry.Record.Id, true, out err);
-                        RebuildExtensionsSidebar();
-                        RefreshSelectedExtensionView();
+                        SyncSelectedExtensionUi();
                     });
                 return;
             }
@@ -529,6 +516,7 @@ namespace RoMulti
                 Foreground = TextPrimary,
                 FontFamily = AppFont
             };
+            dlg.SourceInitialized += (s, e) => NativeMethods.SetTitleBarTheme(new WindowInteropHelper(dlg).Handle, _darkTheme);
 
             var root = new StackPanel { Margin = new Thickness(16) };
             root.Children.Add(new TextBlock
@@ -569,12 +557,14 @@ namespace RoMulti
             actions.Children.Add(browseBtn);
 
             var installBtn = CreateButton("Fetch from GitHub", ActionBlue, Brushes.White, ActionBlue, primary: true);
+            installBtn.IsDefault = true;
             installBtn.Padding = new Thickness(12, 6, 12, 6);
             installBtn.Margin = new Thickness(6, 0, 0, 0);
             DockPanel.SetDock(installBtn, Dock.Right);
             actions.Children.Add(installBtn);
 
             var cancelBtn = CreateButton("Cancel", BgElevated, TextPrimary, BorderSubtle);
+            cancelBtn.IsCancel = true;
             cancelBtn.Padding = new Thickness(10, 6, 10, 6);
             DockPanel.SetDock(cancelBtn, Dock.Right);
             actions.Children.Add(cancelBtn);
@@ -583,10 +573,16 @@ namespace RoMulti
             dlg.Content = root;
 
             var cts = new CancellationTokenSource();
-            dlg.Closed += (s, e) => cts.Cancel();
+            bool dialogClosed = false;
+            dlg.Closed += (s, e) =>
+            {
+                dialogClosed = true;
+                try { cts.Cancel(); } catch { }
+                try { cts.Dispose(); } catch { }
+            };
             cancelBtn.Click += (s, e) => dlg.Close();
 
-            browseBtn.Click += (s, e) =>
+            browseBtn.Click += async (s, e) =>
             {
                 var ofd = new OpenFileDialog
                 {
@@ -594,16 +590,44 @@ namespace RoMulti
                     Filter = "Extension Package (*.zip)|*.zip"
                 };
                 if (ofd.ShowDialog(dlg) != true) return;
-                string err;
-                var staged = ExtensionInstaller.StageZipFile(ofd.FileName, System.IO.Path.GetFileName(ofd.FileName), null, out err);
-                if (staged == null)
+                installBtn.IsEnabled = false;
+                browseBtn.IsEnabled = false;
+                statusText.Foreground = TextSecondary;
+                statusText.Text = "Inspecting archive...";
+                string selectedFile = ofd.FileName;
+                string err = null;
+                StagedExtensionPackage staged = null;
+                try
                 {
-                    statusText.Foreground = StatusRed;
-                    statusText.Text = err ?? "Invalid extension archive.";
-                    return;
+                    staged = await Task.Run(() =>
+                        ExtensionInstaller.StageZipFile(selectedFile, System.IO.Path.GetFileName(selectedFile), null, out err));
+                    if (dialogClosed || _closed)
+                    {
+                        if (staged != null) staged.Dispose();
+                        return;
+                    }
+                    if (staged == null)
+                    {
+                        statusText.Foreground = StatusRed;
+                        statusText.Text = err ?? "Invalid extension archive.";
+                        installBtn.IsEnabled = true;
+                        browseBtn.IsEnabled = true;
+                        return;
+                    }
+                    dlg.Close();
+                    ConfirmAndInstallStagedPackage(staged);
                 }
-                dlg.Close();
-                ConfirmAndInstallStagedPackage(staged);
+                catch (Exception ex)
+                {
+                    if (staged != null) staged.Dispose();
+                    if (!dialogClosed && !_closed)
+                    {
+                        statusText.Foreground = StatusRed;
+                        statusText.Text = ex.Message;
+                        installBtn.IsEnabled = true;
+                        browseBtn.IsEnabled = true;
+                    }
+                }
             };
 
             installBtn.Click += async (s, e) =>
@@ -620,19 +644,32 @@ namespace RoMulti
                 browseBtn.IsEnabled = false;
                 statusText.Foreground = TextSecondary;
                 statusText.Text = "Fetching latest release from GitHub...";
+                StagedExtensionPackage staged = null;
                 try
                 {
-                    var staged = await ExtensionInstaller.StageFromGitHubAsync(input, cts.Token);
+                    staged = await ExtensionInstaller.StageFromGitHubAsync(input, cts.Token);
+                    if (dialogClosed || _closed)
+                    {
+                        if (staged != null) staged.Dispose();
+                        return;
+                    }
                     dlg.Close();
                     ConfirmAndInstallStagedPackage(staged);
                 }
-                catch (OperationCanceledException) { }
+                catch (OperationCanceledException)
+                {
+                    if (staged != null) staged.Dispose();
+                }
                 catch (Exception ex)
                 {
-                    statusText.Foreground = StatusRed;
-                    statusText.Text = ex.Message;
-                    installBtn.IsEnabled = true;
-                    browseBtn.IsEnabled = true;
+                    if (staged != null) staged.Dispose();
+                    if (!dialogClosed && !_closed)
+                    {
+                        statusText.Foreground = StatusRed;
+                        statusText.Text = ex.Message;
+                        installBtn.IsEnabled = true;
+                        browseBtn.IsEnabled = true;
+                    }
                 }
             };
 
@@ -640,12 +677,24 @@ namespace RoMulti
             dlg.ShowDialog();
         }
 
-        private void ConfirmAndInstallStagedPackage(StagedExtensionPackage staged)
+        private void ConfirmAndInstallStagedPackage(StagedExtensionPackage staged, string expectedExtensionId = null)
         {
             if (staged == null) return;
             using (staged)
             {
                 var m = staged.Manifest;
+                if (!string.IsNullOrWhiteSpace(expectedExtensionId) &&
+                    !string.Equals(m.Id, expectedExtensionId, StringComparison.OrdinalIgnoreCase))
+                {
+                    MessageBox.Show(
+                        this,
+                        string.Format("Release archive ID '{0}' does not match installed extension '{1}'. Update aborted.", m.Id, expectedExtensionId),
+                        "Update Mismatch",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
                 string details = string.Format(
                     "Name: {0}\nVersion: {1}\nAuthor: {2}\nID: {3}\nSource: {4}\n\n{5}\n\n" +
                     "Warning: Add-ons run native .NET code inside RoMulti. Only install extensions from GitHub repositories you trust.",
@@ -669,48 +718,61 @@ namespace RoMulti
                 if (entry == null)
                 {
                     MessageBox.Show(this, err ?? "Failed to install extension.", "Install Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                    SyncSelectedExtensionUi();
                     return;
                 }
 
                 _selectedExtensionId = entry.Record.Id;
-                if (_extensionsTab != null) _extensionsTab.IsChecked = true;
-                RebuildExtensionsSidebar();
-                RefreshSelectedExtensionView();
+                if (_extensionsTab != null && _extensionsTab.IsChecked != true)
+                    _extensionsTab.IsChecked = true;
+                else
+                    SyncSelectedExtensionUi();
             }
         }
 
         private async Task CheckAndUpdateExtensionAsync(ManagedExtension entry)
         {
             if (entry == null || entry.Record == null || string.IsNullOrWhiteSpace(entry.Record.RepoUrl)) return;
-            Log("INFO", "Checking GitHub updates for " + entry.Record.Name + "...");
-            var check = await ExtensionInstaller.CheckForUpdateAsync(entry.Record.RepoUrl, entry.Record.Version, CancellationToken.None);
-            if (_closed) return;
-
-            if (!string.IsNullOrEmpty(check.Error))
-            {
-                MessageBox.Show(this, "Update check failed:\n" + check.Error, "Check for Updates", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-            if (!check.IsNewer)
-            {
-                MessageBox.Show(this,
-                    string.Format("{0} is already up to date (v{1}).", entry.Record.Name, entry.Record.Version),
-                    "Up to Date",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
-                return;
-            }
-
+            string id = entry.Record.Id;
+            if (!_updatingExtensionIds.Add(id)) return;
+            RebuildExtensionsSidebar();
             try
             {
-                var staged = await ExtensionInstaller.StageFromGitHubAsync(check.DownloadUrl, CancellationToken.None);
-                if (!_closed) ConfirmAndInstallStagedPackage(staged);
+                Log("INFO", "Checking GitHub updates for " + entry.Record.Name + "...");
+                var check = await ExtensionInstaller.CheckForUpdateAsync(entry.Record.RepoUrl, entry.Record.Version, _shutdownCts.Token);
+                if (_closed) return;
+
+                if (!string.IsNullOrEmpty(check.Error))
+                {
+                    MessageBox.Show(this, "Update check failed:\n" + check.Error, "Check for Updates", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                if (!check.IsNewer)
+                {
+                    MessageBox.Show(this,
+                        string.Format("{0} is already up to date (v{1}, latest on GitHub: v{2}).",
+                            entry.Record.Name, entry.Record.Version, check.LatestVersion ?? entry.Record.Version),
+                        "Up to Date",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                    return;
+                }
+
+                Log("INFO", string.Format("Downloading {0} v{1}...", entry.Record.Name, check.LatestVersion));
+                var staged = await ExtensionInstaller.StageFromAllowedZipUrlAsync(check.DownloadUrl, entry.Record.RepoUrl, _shutdownCts.Token);
+                if (!_closed) ConfirmAndInstallStagedPackage(staged, expectedExtensionId: id);
                 else staged.Dispose();
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 if (!_closed)
                     MessageBox.Show(this, "Download failed:\n" + ex.Message, "Update Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            finally
+            {
+                _updatingExtensionIds.Remove(id);
+                if (!_closed) RebuildExtensionsSidebar();
             }
         }
 
@@ -729,34 +791,19 @@ namespace RoMulti
             if (!_extensionManager.Uninstall(entry.Record.Id, out err))
             {
                 MessageBox.Show(this, err ?? "Failed to uninstall extension.", "Uninstall Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                SyncSelectedExtensionUi();
                 return;
             }
 
             if (string.Equals(_selectedExtensionId, entry.Record.Id, StringComparison.OrdinalIgnoreCase))
                 _selectedExtensionId = _extensionManager.Extensions.Count > 0 ? _extensionManager.Extensions[0].Record.Id : null;
-            RebuildExtensionsSidebar();
-            RefreshSelectedExtensionView();
+            SyncSelectedExtensionUi();
         }
 
         private void RestartRoMultiForExtensions()
         {
-            try
-            {
-                string exePath = Process.GetCurrentProcess().MainModule.FileName;
-                int currentPid = Process.GetCurrentProcess().Id;
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = exePath,
-                    Arguments = "--wait-pid " + currentPid,
-                    UseShellExecute = false
-                });
-                _isExiting = true;
-                Close();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, "Could not restart RoMulti automatically:\n" + ex.Message, "Restart Error", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
+            if (!RestartSelf(null, asAdmin: false))
+                MessageBox.Show(this, "Could not restart RoMulti automatically. Please close and reopen RoMulti manually.", "Restart Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 }

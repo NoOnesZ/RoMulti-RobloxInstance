@@ -10,4 +10,5 @@ romulti-config*.json.*
 build/
 bin/
 obj/
+.superpowers/
 docs/obsidian/.obsidian/

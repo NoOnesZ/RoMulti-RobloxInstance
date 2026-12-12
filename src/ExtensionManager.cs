@@ -39,12 +39,14 @@ namespace RoMulti
         private readonly string _extensionsRoot;
         private readonly Func<InstalledExtensionRecord, string, IRoMultiHost> _hostFactory;
         private readonly Action<string, string> _log;
+        private readonly Action<Action> _marshalToUi;
         private readonly List<ManagedExtension> _extensions = new List<ManagedExtension>();
         private readonly object _listLock = new object();
         private readonly HashSet<string> _previouslyLoadedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Assembly> _loadedAssembliesById = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Assembly> _companionAssemblies = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         private readonly object _resolveLock = new object();
+        private volatile string _currentlyLoadingId;
         private bool _disposed;
 
         public event Action<ManagedExtension> ExtensionFaulted;
@@ -52,11 +54,13 @@ namespace RoMulti
         public ExtensionManager(
             string extensionsRoot,
             Func<InstalledExtensionRecord, string, IRoMultiHost> hostFactory,
-            Action<string, string> log)
+            Action<string, string> log,
+            Action<Action> marshalToUi = null)
         {
             _extensionsRoot = extensionsRoot ?? ExtensionInstaller.GetDefaultExtensionsRoot();
             _hostFactory = hostFactory;
             _log = log ?? ((l, m) => { });
+            _marshalToUi = marshalToUi;
             AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
         }
 
@@ -73,7 +77,12 @@ namespace RoMulti
 
         public bool HasAnyPendingRestart
         {
-            get { return SnapshotExtensions().Any(e => e.Status == ExtensionRuntimeStatus.PendingRestart || (e.Record != null && e.Record.PendingRestart)); }
+            get
+            {
+                return SnapshotExtensions().Any(e =>
+                    e.Record != null && e.Record.Enabled &&
+                    (e.Status == ExtensionRuntimeStatus.PendingRestart || e.Record.PendingRestart));
+            }
         }
 
         public bool HasActiveBackgroundWork
@@ -82,14 +91,19 @@ namespace RoMulti
             {
                 foreach (var entry in SnapshotExtensions())
                 {
-                    if (entry.Status != ExtensionRuntimeStatus.Active || entry.Instance == null) continue;
+                    IRoMultiExtension inst;
+                    lock (_listLock)
+                    {
+                        if (entry.Status != ExtensionRuntimeStatus.Active || entry.Instance == null) continue;
+                        inst = entry.Instance;
+                    }
                     try
                     {
-                        if (entry.Instance.HasActiveBackgroundWork) return true;
+                        if (inst.HasActiveBackgroundWork) return true;
                     }
                     catch (Exception ex)
                     {
-                        MarkFaulted(entry, "Background check failed: " + ex.Message);
+                        MarkFaulted(entry, "Background check failed: " + ex.Message, fromBackgroundThread: false);
                     }
                 }
                 return false;
@@ -139,11 +153,14 @@ namespace RoMulti
             {
                 if (entry.Record == null || !entry.Record.Enabled)
                 {
-                    entry.Status = ExtensionRuntimeStatus.Disabled;
+                    lock (_listLock) entry.Status = ExtensionRuntimeStatus.Disabled;
                     continue;
                 }
-                if (entry.Status == ExtensionRuntimeStatus.Active || entry.Status == ExtensionRuntimeStatus.PendingRestart)
-                    continue;
+                lock (_listLock)
+                {
+                    if (entry.Status == ExtensionRuntimeStatus.Active || entry.Status == ExtensionRuntimeStatus.PendingRestart)
+                        continue;
+                }
 
                 LoadAndInitialize(entry);
             }
@@ -160,12 +177,16 @@ namespace RoMulti
 
             string id = staged.Manifest.Id;
             var existing = Find(id);
-            bool wasLoadedInSession = _previouslyLoadedIds.Contains(id) ||
-                (existing != null && existing.LoadedInCurrentSession);
+            bool wasLoadedInSession;
+            lock (_listLock)
+            {
+                wasLoadedInSession = _previouslyLoadedIds.Contains(id) ||
+                    (existing != null && existing.LoadedInCurrentSession);
+            }
 
             if (existing != null)
             {
-                DisposeInstanceSafely(existing);
+                DisposeInstanceSafely(existing, fromBackgroundThread: false);
             }
 
             string commitErr;
@@ -173,38 +194,56 @@ namespace RoMulti
             if (record == null)
             {
                 error = commitErr;
+                if (existing != null)
+                {
+                    lock (_listLock)
+                    {
+                        existing.Status = existing.Record != null && existing.Record.Enabled
+                            ? ExtensionRuntimeStatus.Error
+                            : ExtensionRuntimeStatus.Disabled;
+                        existing.ErrorMessage = commitErr;
+                    }
+                }
                 return null;
             }
 
-            if (existing == null)
+            lock (_listLock)
             {
-                existing = new ManagedExtension { Record = record };
-                lock (_listLock) _extensions.Add(existing);
+                if (existing == null)
+                {
+                    existing = new ManagedExtension { Record = record };
+                    _extensions.Add(existing);
+                }
+                else
+                {
+                    existing.Record = record;
+                    existing.ErrorMessage = null;
+                    existing.CachedView = null;
+                }
             }
-            else
+
+            if (!record.Enabled)
             {
-                existing.Record = record;
-                existing.ErrorMessage = null;
-                existing.CachedView = null;
+                lock (_listLock)
+                {
+                    existing.LoadedInCurrentSession = wasLoadedInSession;
+                    existing.Status = ExtensionRuntimeStatus.Disabled;
+                }
+                return existing;
             }
 
             if (wasLoadedInSession)
             {
-                existing.LoadedInCurrentSession = true;
-                existing.Status = ExtensionRuntimeStatus.PendingRestart;
+                lock (_listLock)
+                {
+                    existing.LoadedInCurrentSession = true;
+                    existing.Status = ExtensionRuntimeStatus.PendingRestart;
+                }
                 _log("INFO", string.Format("Extension '{0}' v{1} staged. Restart RoMulti to activate the new version.", record.Name, record.Version));
                 return existing;
             }
 
-            if (record.Enabled)
-            {
-                LoadAndInitialize(existing);
-            }
-            else
-            {
-                existing.Status = ExtensionRuntimeStatus.Disabled;
-            }
-
+            LoadAndInitialize(existing);
             return existing;
         }
 
@@ -223,25 +262,29 @@ namespace RoMulti
 
             if (!enabled)
             {
-                DisposeInstanceSafely(entry);
-                entry.ErrorMessage = null;
-                entry.Status = entry.Record.PendingRestart
-                    ? ExtensionRuntimeStatus.PendingRestart
-                    : ExtensionRuntimeStatus.Disabled;
+                DisposeInstanceSafely(entry, fromBackgroundThread: false);
+                lock (_listLock)
+                {
+                    entry.ErrorMessage = null;
+                    entry.Status = ExtensionRuntimeStatus.Disabled;
+                }
                 return true;
             }
 
             if (entry.Record.PendingRestart)
             {
-                entry.Status = ExtensionRuntimeStatus.PendingRestart;
+                lock (_listLock) entry.Status = ExtensionRuntimeStatus.PendingRestart;
                 return true;
             }
 
             LoadAndInitialize(entry);
-            if (entry.Status == ExtensionRuntimeStatus.Error)
+            lock (_listLock)
             {
-                error = entry.ErrorMessage;
-                return false;
+                if (entry.Status == ExtensionRuntimeStatus.Error)
+                {
+                    error = entry.ErrorMessage;
+                    return false;
+                }
             }
             return true;
         }
@@ -252,18 +295,35 @@ namespace RoMulti
             var entry = Find(id);
             if (entry != null)
             {
-                if (entry.LoadedInCurrentSession)
-                    _previouslyLoadedIds.Add(entry.Record.Id);
-                DisposeInstanceSafely(entry);
-                _loadedAssembliesById.Remove(entry.Record.Id);
+                lock (_listLock)
+                {
+                    if (entry.LoadedInCurrentSession)
+                        _previouslyLoadedIds.Add(entry.Record.Id);
+                }
+                DisposeInstanceSafely(entry, fromBackgroundThread: false);
             }
 
             if (!ExtensionInstaller.UninstallPackage(_extensionsRoot, id, out error))
+            {
+                if (entry != null)
+                {
+                    lock (_listLock)
+                    {
+                        entry.Status = ExtensionRuntimeStatus.Error;
+                        entry.ErrorMessage = "Uninstall failed: " + error;
+                    }
+                    RaiseFaulted(entry);
+                }
                 return false;
+            }
 
             if (entry != null)
             {
-                lock (_listLock) _extensions.Remove(entry);
+                lock (_listLock)
+                {
+                    _loadedAssembliesById.Remove(entry.Record.Id);
+                    _extensions.Remove(entry);
+                }
             }
             _log("INFO", "Uninstalled extension '" + id + "'.");
             return true;
@@ -272,19 +332,29 @@ namespace RoMulti
         public UIElement EnsureViewCreated(string id)
         {
             var entry = Find(id);
-            if (entry == null || entry.Status != ExtensionRuntimeStatus.Active || entry.Instance == null)
-                return null;
-            if (entry.CachedView != null)
-                return entry.CachedView;
+            IRoMultiExtension inst;
+            lock (_listLock)
+            {
+                if (entry == null || entry.Status != ExtensionRuntimeStatus.Active || entry.Instance == null)
+                    return null;
+                if (entry.CachedView != null)
+                    return entry.CachedView;
+                inst = entry.Instance;
+            }
 
             try
             {
-                entry.CachedView = entry.Instance.CreateView();
-                return entry.CachedView;
+                UIElement view = inst.CreateView();
+                lock (_listLock)
+                {
+                    if (entry.Instance == inst && entry.Status == ExtensionRuntimeStatus.Active)
+                        entry.CachedView = view;
+                }
+                return view;
             }
             catch (Exception ex)
             {
-                MarkFaulted(entry, "Failed to build extension UI: " + ex.Message);
+                MarkFaulted(entry, "Failed to build extension UI: " + ex.Message, fromBackgroundThread: false);
                 return null;
             }
         }
@@ -293,16 +363,21 @@ namespace RoMulti
         {
             foreach (var entry in SnapshotExtensions())
             {
-                if (entry.Status != ExtensionRuntimeStatus.Active || entry.Instance == null) continue;
+                IRoMultiExtension inst;
+                lock (_listLock)
+                {
+                    if (entry.Status != ExtensionRuntimeStatus.Active || entry.Instance == null) continue;
+                    inst = entry.Instance;
+                }
                 bool isSelected = !string.IsNullOrEmpty(selectedId) &&
                     string.Equals(entry.Record.Id, selectedId, StringComparison.OrdinalIgnoreCase);
                 try
                 {
-                    entry.Instance.OnActiveChanged(isSelected);
+                    inst.OnActiveChanged(isSelected);
                 }
                 catch (Exception ex)
                 {
-                    MarkFaulted(entry, "Selection callback failed: " + ex.Message);
+                    MarkFaulted(entry, "Selection callback failed: " + ex.Message, fromBackgroundThread: false);
                 }
             }
         }
@@ -312,8 +387,12 @@ namespace RoMulti
             var safeList = snapshot ?? new List<ExtensionInstanceSnapshot>().AsReadOnly();
             foreach (var entry in SnapshotExtensions())
             {
-                if (entry.Status != ExtensionRuntimeStatus.Active) continue;
-                var events = entry.Host as IExtensionHostEvents;
+                IExtensionHostEvents events;
+                lock (_listLock)
+                {
+                    if (entry.Status != ExtensionRuntimeStatus.Active) continue;
+                    events = entry.Host as IExtensionHostEvents;
+                }
                 if (events == null) continue;
                 try
                 {
@@ -321,7 +400,7 @@ namespace RoMulti
                 }
                 catch (Exception ex)
                 {
-                    MarkFaulted(entry, "Instance update failed: " + ex.Message);
+                    MarkFaulted(entry, "Instance update failed: " + ex.Message, fromBackgroundThread: false);
                 }
             }
         }
@@ -331,8 +410,12 @@ namespace RoMulti
             if (palette == null) return;
             foreach (var entry in SnapshotExtensions())
             {
-                if (entry.Status != ExtensionRuntimeStatus.Active) continue;
-                var events = entry.Host as IExtensionHostEvents;
+                IExtensionHostEvents events;
+                lock (_listLock)
+                {
+                    if (entry.Status != ExtensionRuntimeStatus.Active) continue;
+                    events = entry.Host as IExtensionHostEvents;
+                }
                 if (events == null) continue;
                 try
                 {
@@ -340,7 +423,7 @@ namespace RoMulti
                 }
                 catch (Exception ex)
                 {
-                    MarkFaulted(entry, "Theme update failed: " + ex.Message);
+                    MarkFaulted(entry, "Theme update failed: " + ex.Message, fromBackgroundThread: false);
                 }
             }
         }
@@ -350,8 +433,12 @@ namespace RoMulti
             foreach (var entry in SnapshotExtensions())
             {
                 if (canContinue != null && !canContinue()) break;
-                if (entry.Status != ExtensionRuntimeStatus.Active) continue;
-                var events = entry.Host as IExtensionHostEvents;
+                IExtensionHostEvents events;
+                lock (_listLock)
+                {
+                    if (entry.Status != ExtensionRuntimeStatus.Active) continue;
+                    events = entry.Host as IExtensionHostEvents;
+                }
                 if (events == null) continue;
                 try
                 {
@@ -359,7 +446,7 @@ namespace RoMulti
                 }
                 catch (Exception ex)
                 {
-                    MarkFaulted(entry, "Anti-AFK focus hook failed: " + ex.Message);
+                    MarkFaulted(entry, "Anti-AFK focus hook failed: " + ex.Message, fromBackgroundThread: true);
                 }
             }
         }
@@ -370,13 +457,22 @@ namespace RoMulti
             _disposed = true;
             foreach (var entry in SnapshotExtensions())
             {
-                DisposeInstanceSafely(entry);
+                DisposeInstanceSafely(entry, fromBackgroundThread: false);
             }
             AppDomain.CurrentDomain.AssemblyResolve -= OnAssemblyResolve;
         }
 
         private void LoadAndInitialize(ManagedExtension entry)
         {
+            if (entry == null || entry.Record == null ||
+                !ExtensionInstaller.IsValidExtensionId(entry.Record.Id) ||
+                !ExtensionInstaller.IsValidEntryAssemblyName(entry.Record.EntryAssembly))
+            {
+                ForceMarkError(entry, "Invalid extension id or entryAssembly in installed registry.");
+                return;
+            }
+
+            _currentlyLoadingId = entry.Record.Id;
             try
             {
                 string extDir = Path.Combine(_extensionsRoot, entry.Record.Id);
@@ -384,62 +480,98 @@ namespace RoMulti
                 string dataDir = Path.Combine(extDir, "data");
                 Directory.CreateDirectory(dataDir);
 
-                string dllPath = Path.Combine(appDir, entry.Record.EntryAssembly);
+                string dllPath = Path.Combine(appDir, entry.Record.EntryAssembly.Trim());
                 if (!File.Exists(dllPath))
                 {
-                    MarkFaulted(entry, "Missing entry assembly: " + entry.Record.EntryAssembly);
+                    ForceMarkError(entry, "Missing entry assembly: " + entry.Record.EntryAssembly);
                     return;
                 }
 
                 Assembly asm;
-                if (!_loadedAssembliesById.TryGetValue(entry.Record.Id, out asm))
+                lock (_listLock)
                 {
-                    byte[] bytes = File.ReadAllBytes(dllPath);
-                    asm = Assembly.Load(bytes);
-                    _loadedAssembliesById[entry.Record.Id] = asm;
+                    if (!_loadedAssembliesById.TryGetValue(entry.Record.Id, out asm))
+                    {
+                        byte[] bytes = File.ReadAllBytes(dllPath);
+                        asm = Assembly.Load(bytes);
+                        _loadedAssembliesById[entry.Record.Id] = asm;
+                    }
+                    entry.LoadedInCurrentSession = true;
+                    _previouslyLoadedIds.Add(entry.Record.Id);
                 }
-
-                entry.LoadedInCurrentSession = true;
-                _previouslyLoadedIds.Add(entry.Record.Id);
 
                 Type entryType = asm.GetType(entry.Record.EntryType, throwOnError: false, ignoreCase: false);
                 if (entryType == null)
                 {
-                    MarkFaulted(entry, "Entry type not found: " + entry.Record.EntryType);
+                    ForceMarkError(entry, "Entry type not found: " + entry.Record.EntryType);
                     return;
                 }
                 if (!typeof(IRoMultiExtension).IsAssignableFrom(entryType))
                 {
-                    MarkFaulted(entry, "Entry type does not implement IRoMultiExtension.");
+                    ForceMarkError(entry, "Entry type does not implement IRoMultiExtension.");
                     return;
                 }
 
                 var instance = (IRoMultiExtension)Activator.CreateInstance(entryType);
                 var host = _hostFactory != null ? _hostFactory(entry.Record, dataDir) : null;
-                entry.Host = host;
-                entry.Instance = instance;
+                lock (_listLock)
+                {
+                    entry.Host = host;
+                    entry.Instance = instance;
+                }
 
                 instance.Initialize(host);
 
-                entry.ErrorMessage = null;
-                entry.Status = ExtensionRuntimeStatus.Active;
+                lock (_listLock)
+                {
+                    entry.ErrorMessage = null;
+                    entry.Status = ExtensionRuntimeStatus.Active;
+                }
                 _log("OK", string.Format("Loaded extension '{0}' v{1}.", entry.Record.Name, entry.Record.Version));
             }
             catch (Exception ex)
             {
                 Exception root = ex is TargetInvocationException && ex.InnerException != null ? ex.InnerException : ex;
-                DisposeInstanceSafely(entry);
-                MarkFaulted(entry, root.Message);
+                DisposeInstanceSafely(entry, fromBackgroundThread: false);
+                ForceMarkError(entry, root.Message);
+            }
+            finally
+            {
+                _currentlyLoadingId = null;
             }
         }
 
-        private void MarkFaulted(ManagedExtension entry, string reason)
+        private void ForceMarkError(ManagedExtension entry, string reason)
         {
-            entry.ErrorMessage = string.IsNullOrWhiteSpace(reason) ? "Unknown extension error." : reason;
-            entry.Status = ExtensionRuntimeStatus.Error;
-            DisposeInstanceSafely(entry);
+            if (entry == null) return;
+            lock (_listLock)
+            {
+                entry.ErrorMessage = string.IsNullOrWhiteSpace(reason) ? "Unknown extension error." : reason;
+                entry.Status = ExtensionRuntimeStatus.Error;
+            }
             string name = entry.Record != null ? entry.Record.Name : "Extension";
             _log("ERR", string.Format("[{0}] {1}", name, entry.ErrorMessage));
+            RaiseFaulted(entry);
+        }
+
+        private void MarkFaulted(ManagedExtension entry, string reason, bool fromBackgroundThread)
+        {
+            if (entry == null) return;
+            lock (_listLock)
+            {
+                // Ignore faults arriving after the UI already disabled or uninstalled the extension.
+                if (entry.Status != ExtensionRuntimeStatus.Active) return;
+                entry.ErrorMessage = string.IsNullOrWhiteSpace(reason) ? "Unknown extension error." : reason;
+                entry.Status = ExtensionRuntimeStatus.Error;
+            }
+            DisposeInstanceSafely(entry, fromBackgroundThread);
+            string name = entry.Record != null ? entry.Record.Name : "Extension";
+            _log("ERR", string.Format("[{0}] {1}", name, entry.ErrorMessage));
+            RaiseFaulted(entry);
+        }
+
+        private void RaiseFaulted(ManagedExtension entry)
+        {
             var faulted = ExtensionFaulted;
             if (faulted != null)
             {
@@ -447,20 +579,35 @@ namespace RoMulti
             }
         }
 
-        private void DisposeInstanceSafely(ManagedExtension entry)
+        private void DisposeInstanceSafely(ManagedExtension entry, bool fromBackgroundThread)
         {
             if (entry == null) return;
-            var inst = entry.Instance;
-            entry.Instance = null;
-            entry.CachedView = null;
-            entry.Host = null;
-            if (inst == null) return;
-            try { inst.Dispose(); }
-            catch (Exception ex)
+            IRoMultiExtension inst;
+            lock (_listLock)
             {
-                string name = entry.Record != null ? entry.Record.Name : "Extension";
-                _log("WARN", string.Format("[{0}] Dispose warning: {1}", name, ex.Message));
+                inst = entry.Instance;
+                entry.Instance = null;
+                entry.CachedView = null;
+                entry.Host = null;
             }
+            if (inst == null) return;
+
+            Action disposeAction = () =>
+            {
+                try { inst.Dispose(); }
+                catch (Exception ex)
+                {
+                    string name = entry.Record != null ? entry.Record.Name : "Extension";
+                    _log("WARN", string.Format("[{0}] Dispose warning: {1}", name, ex.Message));
+                }
+            };
+
+            if (fromBackgroundThread && _marshalToUi != null)
+            {
+                try { _marshalToUi(disposeAction); return; }
+                catch { }
+            }
+            disposeAction();
         }
 
         private void SaveAllRecords()
@@ -475,12 +622,31 @@ namespace RoMulti
             }
         }
 
+        internal Assembly ResolveAssemblyForTest(string assemblyName, Assembly requestingAssembly = null)
+        {
+            return ResolveAssemblyInternal(assemblyName, requestingAssembly);
+        }
+
         private Assembly OnAssemblyResolve(object sender, ResolveEventArgs args)
         {
-            if (args == null || string.IsNullOrWhiteSpace(args.Name)) return null;
+            if (args == null) return null;
+            return ResolveAssemblyInternal(args.Name, args.RequestingAssembly);
+        }
+
+        private Assembly ResolveAssemblyInternal(string rawName, Assembly requestingAssembly)
+        {
+            if (string.IsNullOrWhiteSpace(rawName)) return null;
             string simpleName;
-            try { simpleName = new AssemblyName(args.Name).Name; }
+            try { simpleName = new AssemblyName(rawName).Name; }
             catch { return null; }
+
+            if (string.IsNullOrWhiteSpace(simpleName) ||
+                simpleName.IndexOf("..", StringComparison.Ordinal) >= 0 ||
+                simpleName.IndexOf('/') >= 0 ||
+                simpleName.IndexOf('\\') >= 0)
+            {
+                return null;
+            }
 
             var hostAsm = Assembly.GetExecutingAssembly();
             string hostSimple = hostAsm.GetName().Name;
@@ -492,23 +658,53 @@ namespace RoMulti
 
             lock (_resolveLock)
             {
-                Assembly cached;
-                if (_companionAssemblies.TryGetValue(simpleName, out cached))
-                    return cached;
+                string loadingId = _currentlyLoadingId;
+                var candidates = SnapshotExtensions().Where(e =>
+                    e.Record != null &&
+                    ExtensionInstaller.IsValidExtensionId(e.Record.Id) &&
+                    (e.Status == ExtensionRuntimeStatus.Active ||
+                     string.Equals(e.Record.Id, loadingId, StringComparison.OrdinalIgnoreCase))).ToList();
 
-                foreach (var entry in SnapshotExtensions())
+                if (requestingAssembly != null)
                 {
-                    if (entry.Record == null || string.IsNullOrWhiteSpace(entry.Record.Id)) continue;
-                    string candidate = Path.Combine(_extensionsRoot, entry.Record.Id, "app", simpleName + ".dll");
-                    if (File.Exists(candidate))
+                    string ownerId = null;
+                    lock (_listLock)
                     {
-                        try
+                        foreach (var kv in _loadedAssembliesById)
                         {
-                            var loaded = Assembly.Load(File.ReadAllBytes(candidate));
-                            _companionAssemblies[simpleName] = loaded;
-                            return loaded;
+                            if (kv.Value == requestingAssembly) { ownerId = kv.Key; break; }
                         }
-                        catch { return null; }
+                    }
+                    if (!string.IsNullOrEmpty(ownerId))
+                    {
+                        var owner = candidates.FirstOrDefault(e => string.Equals(e.Record.Id, ownerId, StringComparison.OrdinalIgnoreCase));
+                        if (owner != null)
+                        {
+                            candidates.Remove(owner);
+                            candidates.Insert(0, owner);
+                        }
+                    }
+                }
+
+                foreach (var entry in candidates)
+                {
+                    string cacheKey = entry.Record.Id + "|" + simpleName;
+                    Assembly cached;
+                    if (_companionAssemblies.TryGetValue(cacheKey, out cached))
+                        return cached;
+
+                    string candidatePath = Path.Combine(_extensionsRoot, entry.Record.Id, "app", simpleName + ".dll");
+                    if (!File.Exists(candidatePath)) continue;
+                    try
+                    {
+                        var loaded = Assembly.Load(File.ReadAllBytes(candidatePath));
+                        _companionAssemblies[cacheKey] = loaded;
+                        lock (_listLock) _previouslyLoadedIds.Add(entry.Record.Id);
+                        return loaded;
+                    }
+                    catch
+                    {
+                        continue;
                     }
                 }
             }

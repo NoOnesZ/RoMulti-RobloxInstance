@@ -445,8 +445,12 @@ namespace RoMulti
             {
                 try
                 {
-                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                    string payload = "{\"content\":\"**" + EscapeJson(title) + "**\\n" + EscapeJson(message) + "\"}";
+                    ExtensionInstaller.EnsureTls12();
+                    var ser = new System.Web.Script.Serialization.JavaScriptSerializer();
+                    string payload = ser.Serialize(new Dictionary<string, object>
+                    {
+                        { "content", "**" + (title ?? "") + "**\n" + (message ?? "") }
+                    });
                     byte[] data = Encoding.UTF8.GetBytes(payload);
                     var req = (HttpWebRequest)WebRequest.Create(trimmed);
                     req.Method = "POST";
@@ -461,12 +465,6 @@ namespace RoMulti
                 }
                 catch { }
             });
-        }
-
-        private static string EscapeJson(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return string.Empty;
-            return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", "\\n");
         }
     }
 }

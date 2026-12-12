@@ -75,12 +75,12 @@ namespace RoMulti
         public const uint DWM_TNP_RECTSOURCE = 0x00000002;
         public const uint DWM_TNP_VISIBLE = 0x00000008;
         public const uint DWM_TNP_SOURCECLIENTAREAONLY = 0x00000010;
-        public const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
-        public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 
-        public const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
-        public const uint TOKEN_QUERY = 0x0008;
-        public const uint SE_PRIVILEGE_ENABLED = 0x00000002;
+        private const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+        private const uint TOKEN_QUERY = 0x0008;
+        private const uint SE_PRIVILEGE_ENABLED = 0x00000002;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX
@@ -191,14 +191,14 @@ namespace RoMulti
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        public struct LUID
+        private struct LUID
         {
             public uint LowPart;
             public int HighPart;
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        public struct TOKEN_PRIVILEGES
+        private struct TOKEN_PRIVILEGES
         {
             public uint PrivilegeCount;
             public LUID Luid;
@@ -463,7 +463,7 @@ namespace RoMulti
         public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
         [DllImport("dwmapi.dll")]
-        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmRegisterThumbnail(IntPtr destination, IntPtr source, out IntPtr thumbnail);
@@ -497,13 +497,13 @@ namespace RoMulti
         }
 
         [DllImport("advapi32.dll", SetLastError = true)]
-        public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+        private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
 
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        public static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out LUID lpLuid);
+        private static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out LUID lpLuid);
 
         [DllImport("advapi32.dll", SetLastError = true)]
-        public static extern bool AdjustTokenPrivileges(
+        private static extern bool AdjustTokenPrivileges(
             IntPtr TokenHandle,
             bool DisableAllPrivileges,
             ref TOKEN_PRIVILEGES NewState,

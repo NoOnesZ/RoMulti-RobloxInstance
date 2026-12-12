@@ -33,7 +33,8 @@ namespace RoMulti
             Run("ExtensionManager runtime fault disposes extension and fires ExtensionFaulted", TestRuntimeFaultDisposesExtension);
             Run("AppUpdater selects .exe or .zip GitHub release asset and parses release notes", TestAppUpdaterReleaseParsing);
             Run("AppUpdater validates PE header and extracts RoMulti.exe from release zip", TestAppUpdaterPeValidationAndZipExtract);
-            Run("AppUpdater atomic rename-swap and --cleanup-old deletion", TestAppUpdaterAtomicSwapAndCleanupOld);
+            Run("AppUpdater atomic rename-swap, rollback, and old exe cleanup", TestAppUpdaterAtomicSwapAndCleanupOld);
+            Run("ExtensionManager hardens disabled PendingRestart, AssemblyResolve, UI-marshaled dispose, and failed uninstall", TestExtensionManagerHardening);
             return _failures == 0 ? 0 : 1;
         }
 
@@ -127,6 +128,17 @@ namespace RoMulti
                 "Expected non-HTTPS URL to be rejected");
             Assert(!ExtensionInstaller.TryParseGitHubTarget("https://evil.example/NoOnesZ/Clover.zip", out t, out err),
                 "Expected non-GitHub host to be rejected");
+            Assert(!ExtensionInstaller.TryParseGitHubTarget("../..", out t, out err),
+                "Expected dot-segment shorthand rejected");
+            Assert(!ExtensionInstaller.TryParseGitHubTarget("https://github.com:8443/NoOnesZ/Clover", out t, out err),
+                "Expected custom port rejected");
+            Assert(!ExtensionInstaller.TryParseGitHubTarget("https://user@github.com/NoOnesZ/Clover", out t, out err),
+                "Expected UserInfo rejected");
+            Assert(!ExtensionInstaller.TryParseGitHubTarget("https://github.com/NoOnesZ/Clover/releases/download/bad.zip", out t, out err),
+                "Expected tagless releases/download URL rejected");
+            Assert(ExtensionInstaller.TryParseGitHubTarget("https://github.com/NoOnesZ/Clover/releases/tag/clover/v1.6.0", out t, out err) &&
+                t.Tag == "clover/v1.6.0",
+                "Expected multi-segment slash tag to parse");
 
             Assert(ExtensionInstaller.IsAllowedDownloadUri(new Uri("https://objects.githubusercontent.com/a/b.zip")),
                 "Expected objects.githubusercontent.com HTTPS allowed");
@@ -136,6 +148,10 @@ namespace RoMulti
                 "Expected arbitrary HTTPS host rejected");
             Assert(!ExtensionInstaller.IsAllowedDownloadUri(new Uri("http://github.com/a/b.zip")),
                 "Expected HTTP github rejected");
+            Assert(!ExtensionInstaller.IsAllowedDownloadUri(new Uri("https://github.com:8443/a/b.zip")),
+                "Expected non-default port rejected");
+            Assert(!ExtensionInstaller.IsAllowedDownloadUri(new Uri("https://u@github.com/a/b.zip")),
+                "Expected UserInfo rejected");
 
             string releaseJson = "{\"tag_name\":\"v1.2.0\",\"zipball_url\":\"https://api.github.com/source.zip\",\"assets\":[{\"name\":\"notes.txt\",\"browser_download_url\":\"https://github.com/NoOnesZ/Clover/releases/download/v1.2.0/notes.txt\"},{\"name\":\"CloverEventWatcher-1.2.0.zip\",\"browser_download_url\":\"https://github.com/NoOnesZ/Clover/releases/download/v1.2.0/CloverEventWatcher-1.2.0.zip\"}]}";
             string tagName;
@@ -147,6 +163,8 @@ namespace RoMulti
             string noZipJson = "{\"tag_name\":\"v1.2.0\",\"zipball_url\":\"https://api.github.com/source.zip\",\"assets\":[{\"name\":\"README.md\",\"browser_download_url\":\"https://github.com/NoOnesZ/Clover/releases/download/v1.2.0/README.md\"}]}";
             Assert(ExtensionInstaller.SelectReleaseZipAsset(noZipJson, out tagName, out assetUrl) != null,
                 "Expected release without .zip asset to fail");
+            Assert(ExtensionInstaller.SelectReleaseZipAsset("{not-valid-json", out tagName, out assetUrl) != null,
+                "Expected malformed JSON to return error string instead of throwing");
 
             Assert(ExtensionInstaller.IsVersionNewer("v1.1.0", "1.0.0"), "Expected v1.1.0 > 1.0.0");
             Assert(!ExtensionInstaller.IsVersionNewer("1.0.0", "1.0.0"), "Expected 1.0.0 not newer than 1.0.0");
@@ -571,12 +589,21 @@ namespace RtFaultNs {
             }
         }
 
-        private static byte[] MakeFakePeBytes(int size, byte fill)
+        private static byte[] MakeFakePeBytes(int size, byte fill, ushort machine = 0x8664)
         {
             byte[] data = new byte[size];
             data[0] = (byte)'M';
             data[1] = (byte)'Z';
             for (int i = 2; i < size; i++) data[i] = fill;
+            int peOffset = 128;
+            byte[] offBytes = BitConverter.GetBytes(peOffset);
+            Array.Copy(offBytes, 0, data, 60, 4);
+            data[peOffset] = (byte)'P';
+            data[peOffset + 1] = (byte)'E';
+            data[peOffset + 2] = 0;
+            data[peOffset + 3] = 0;
+            byte[] machBytes = BitConverter.GetBytes(machine);
+            Array.Copy(machBytes, 0, data, peOffset + 4, 2);
             return data;
         }
 
@@ -598,6 +625,11 @@ namespace RtFaultNs {
             Assert(rSame.Error == null && !rSame.IsUpdateAvailable,
                 "Expected no update when already on 1.6.0");
 
+            string sameNoAssetJson = "{\"tag_name\":\"v1.5.0\",\"assets\":[]}";
+            var rSameNoAsset = AppUpdater.ParseReleaseJson(sameNoAssetJson, "1.5.0");
+            Assert(rSameNoAsset.Error == null && !rSameNoAsset.IsUpdateAvailable,
+                "Expected up-to-date release with no assets not to report Error");
+
             string badHostJson = "{\"tag_name\":\"v1.6.0\",\"assets\":[{\"name\":\"RoMulti-1.6.0-x64.exe\",\"browser_download_url\":\"https://evil.example/RoMulti.exe\"}]}";
             var rBad = AppUpdater.ParseReleaseJson(badHostJson, "1.5.0");
             Assert(!string.IsNullOrEmpty(rBad.Error), "Expected untrusted asset host to fail");
@@ -609,6 +641,17 @@ namespace RtFaultNs {
             File.WriteAllBytes(badFile, new byte[80000]);
             string err;
             Assert(!AppUpdater.ValidateExecutableFile(badFile, out err), "Expected missing MZ header rejected");
+
+            string mzOnlyFile = Path.Combine(_workRoot, "mz-only.exe");
+            byte[] mzOnly = new byte[80000];
+            mzOnly[0] = (byte)'M';
+            mzOnly[1] = (byte)'Z';
+            File.WriteAllBytes(mzOnlyFile, mzOnly);
+            Assert(!AppUpdater.ValidateExecutableFile(mzOnlyFile, out err), "Expected MZ-only file without PE signature rejected");
+
+            string x86File = Path.Combine(_workRoot, "x86-pe.exe");
+            File.WriteAllBytes(x86File, MakeFakePeBytes(80000, 0x33, machine: 0x014C));
+            Assert(!AppUpdater.ValidateExecutableFile(x86File, out err), "Expected x86 PE rejected on x64 host");
 
             string tinyFile = Path.Combine(_workRoot, "tiny-pe.exe");
             File.WriteAllBytes(tinyFile, MakeFakePeBytes(1024, 1));
@@ -645,10 +688,83 @@ namespace RtFaultNs {
             Assert(File.Exists(oldExe) && File.ReadAllBytes(oldExe)[2] == 0x11,
                 "Expected oldExe backup to contain previous binary bytes");
 
+            AppUpdater.RollbackSwap(currentExe, oldExe);
+            Assert(File.Exists(currentExe) && File.ReadAllBytes(currentExe)[2] == 0x11 && !File.Exists(oldExe),
+                "Expected RollbackSwap to restore previous binary cleanly");
+
+            File.WriteAllBytes(stagedExe, MakeFakePeBytes(90000, 0x33));
+            Assert(AppUpdater.ApplyStagedExeSwap(currentExe, stagedExe, out oldExe, out err), "Expected second swap");
             AppUpdater.CleanupOldExecutable(currentExe);
             Assert(!File.Exists(oldExe), "Expected CleanupOldExecutable to delete .old file");
-            Assert(Program.HasFlagArg(new[] { "--wait-pid", "123", "--cleanup-old" }, "--cleanup-old"),
-                "Expected Program.HasFlagArg to detect --cleanup-old");
+        }
+
+        private static void TestExtensionManagerHardening()
+        {
+            string extRoot = Path.Combine(_workRoot, "mgr-hard-" + Guid.NewGuid().ToString("N"));
+            string zip1 = CompileTestAddonZip("hard-addon", "1.0.0", "HardAddon.dll", "HardNs.HardExt",
+                BuildGoodAddonSource("HardNs", "HardExt", "hard-addon", "1.0.0", "state.txt"));
+            string zip2 = CompileTestAddonZip("hard-addon", "1.1.0", "HardAddon.dll", "HardNs.HardExt",
+                BuildGoodAddonSource("HardNs", "HardExt", "hard-addon", "1.1.0", "state.txt"));
+
+            int marshaledDisposes = 0;
+            using (var mgr = new ExtensionManager(extRoot, (rec, dataDir) => new FakeHost { ExtensionDataDir = dataDir }, (l, m) => { },
+                action => { marshaledDisposes++; action(); }))
+            {
+                string err;
+                using (var s1 = ExtensionInstaller.StageZipFile(zip1, "v1.zip", null, out err))
+                    mgr.InstallOrUpdate(s1, out err);
+                using (var s2 = ExtensionInstaller.StageZipFile(zip2, "v2.zip", null, out err))
+                {
+                    var e2 = mgr.InstallOrUpdate(s2, out err);
+                    Assert(e2.Status == ExtensionRuntimeStatus.PendingRestart && mgr.HasAnyPendingRestart,
+                        "Expected PendingRestart when enabled");
+                }
+
+                // Disabling a PendingRestart extension should show Disabled & clear banner
+                Assert(mgr.SetEnabled("hard-addon", false, out err), "Expected disable to succeed");
+                var disabled = mgr.Find("hard-addon");
+                Assert(disabled.Status == ExtensionRuntimeStatus.Disabled && !mgr.HasAnyPendingRestart,
+                    "Expected disabled PendingRestart extension to show Disabled and hide restart banner");
+
+                // AssemblyResolve must reject traversal names and skip disabled extensions
+                Assert(mgr.ResolveAssemblyForTest("..\\evil") == null, "Expected traversal assembly name rejected");
+                Assert(mgr.ResolveAssemblyForTest("HardAddon") == null, "Expected disabled extension assembly not resolved");
+
+                // Failed uninstall due to locked file must NOT leave extension in Active state
+                string lockPath = Path.Combine(extRoot, "hard-addon", "data", "locked.tmp");
+                Directory.CreateDirectory(Path.GetDirectoryName(lockPath));
+                using (var lockStream = new FileStream(lockPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                {
+                    Assert(!mgr.Uninstall("hard-addon", out err), "Expected uninstall to fail while file locked");
+                    var afterFail = mgr.Find("hard-addon");
+                    Assert(afterFail != null && afterFail.Status == ExtensionRuntimeStatus.Error && afterFail.Instance == null,
+                        "Expected failed uninstall to transition extension to Error, not Active");
+                }
+                Assert(mgr.Uninstall("hard-addon", out err), "Expected uninstall to succeed once unlocked");
+
+                // Background fault on AntiAfkInstanceFocused must marshal Dispose to UI delegate
+                string bgFaultSrc = @"
+using System;
+using System.Windows;
+using RoMulti.Extensions;
+namespace BgFaultNs {
+    public sealed class BgFaultExt : IRoMultiExtension {
+        public string Id { get { return ""bg-fault""; } }
+        public string DisplayName { get { return ""BgFault""; } }
+        public string Version { get { return ""1.0.0""; } }
+        public bool HasActiveBackgroundWork { get { return false; } }
+        public void Initialize(IRoMultiHost host) { host.AntiAfkInstanceFocused += (p, c) => { throw new InvalidOperationException(""bg""); }; }
+        public UIElement CreateView() { return null; }
+        public void OnActiveChanged(bool s) { }
+        public void Dispose() { }
+    }
+}";
+                string bgZip = CompileTestAddonZip("bg-fault", "1.0.0", "BgFault.dll", "BgFaultNs.BgFaultExt", bgFaultSrc);
+                using (var sb = ExtensionInstaller.StageZipFile(bgZip, "bg.zip", null, out err))
+                    mgr.InstallOrUpdate(sb, out err);
+                mgr.NotifyAntiAfkInstanceFocused(1, () => true);
+                Assert(marshaledDisposes == 1, "Expected background fault Dispose to marshal via marshalToUi");
+            }
         }
     }
 }

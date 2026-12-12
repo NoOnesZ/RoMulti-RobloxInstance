@@ -30,21 +30,8 @@ namespace RoMulti
             return false;
         }
 
-        internal static bool HasFlagArg(string[] args, string flag)
+        private static void WaitForPreviousProcess(int waitPid)
         {
-            if (args == null || string.IsNullOrEmpty(flag)) return false;
-            foreach (string a in args)
-            {
-                if (string.Equals(a, flag, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
-        }
-
-        private static void WaitForPreviousProcessIfRequested(string[] args)
-        {
-            int waitPid;
-            if (!TryParseWaitPidArg(args, out waitPid)) return;
             try
             {
                 using (var proc = Process.GetProcessById(waitPid))
@@ -66,30 +53,10 @@ namespace RoMulti
                 return;
             }
 
-            bool waitedForPrevious = false;
             int waitPid;
-            if (TryParseWaitPidArg(args, out waitPid))
-            {
-                waitedForPrevious = true;
-                WaitForPreviousProcessIfRequested(args);
-            }
-
-            if (HasFlagArg(args, "--cleanup-old"))
-            {
-                try { AppUpdater.CleanupOldExecutable(Process.GetCurrentProcess().MainModule.FileName); }
-                catch { }
-            }
-            else
-            {
-                // Best-effort cleanup of any leftover .old binary from an earlier self-update
-                try
-                {
-                    string selfExe = Process.GetCurrentProcess().MainModule.FileName;
-                    if (System.IO.File.Exists(selfExe + ".old"))
-                        AppUpdater.CleanupOldExecutable(selfExe);
-                }
-                catch { }
-            }
+            bool waitedForPrevious = TryParseWaitPidArg(args, out waitPid);
+            if (waitedForPrevious)
+                WaitForPreviousProcess(waitPid);
 
             Mutex mutex = null;
             bool createdNew = false;
@@ -114,6 +81,10 @@ namespace RoMulti
                         MessageBoxImage.Information);
                     return;
                 }
+
+                // Clean up any leftover .old executable from an in-app self-update after owning the mutex
+                try { AppUpdater.CleanupOldExecutable(Process.GetCurrentProcess().MainModule.FileName); }
+                catch { }
 
                 // Best-effort SeDebugPrivilege when running elevated
                 NativeMethods.TryEnableDebugPrivilege();

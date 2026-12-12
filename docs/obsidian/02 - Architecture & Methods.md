@@ -5,7 +5,7 @@ tags:
   - architecture
   - methods
   - win32
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # Architecture & Methods
@@ -23,8 +23,10 @@ flowchart TD
     UI --> Gfx["RobloxGraphicsSettings (Atomic XML)"]
     UI --> LogWatch["RobloxLogWatcher (Read-Only Log Tail + Discord)"]
     UI --> Bookmarks["GameBookmarkStore (URI Normalizer + Registry)"]
+    UI --> Ext["ExtensionManager + ExtensionInstaller + ExtensionHostContext"]
+    UI --> Updater["AppUpdater (GitHub Releases Self-Updater)"]
     Opt <-->|"stdin/stdout pipe"| Guard["RoMulti.exe --cpu-cap-guard (Crash-Safe Cleanup)"]
-    UI --> Store["InstanceSessionStore + Registry (HKCU\\Software\\RoMulti)"]
+    UI --> Store["InstanceSessionStore + AppRegistry (HKCU\\Software\\RoMulti)"]
 ```
 
 ---
@@ -89,3 +91,14 @@ flowchart TD
 - **Game & Private Server Bookmarks (`GameBookmarkStore.cs`):** Mengonversi Place ID mentah, link `roblox.com/games/...` (termasuk `?privateServerLinkCode=...`), `roblox://...`, atau `roblox.com/share?...` ke URI launch aman; disimpan di Registry dengan encoding base64-pipe.
 - **Global Hotkeys (`NativeMethods.cs` + `MainWindow.cs`):** Memakai `RegisterHotKey` (`MOD_CONTROL | MOD_ALT | MOD_NOREPEAT`) dengan hook `WndProc(WM_HOTKEY)` — `Ctrl+Alt+1..4` fokus akun, `Ctrl+Alt+P` pause/resume Anti-AFK, `Ctrl+Alt+M` mute/unmute audio. Otomatis di-unregister saat ditutup.
 - **Per-Instance CPU % & Smart Layouts (`RobloxHandleEngine.cs` + `WindowStageLayout.cs`):** Menghitung CPU % dari delta `TotalProcessorTime` per PID (dinormalisasi ke `Environment.ProcessorCount`), ditambah layout `Main + AFK Strip` (74% kiri Main / 26% kanan tumpukan AFK) dan `AFK → 2nd Monitor` (memindahkan AFK ke monitor sekunder via `Screen.AllScreens`).
+
+## 7. Native `.NET` Extensions System (`RoMulti.Extensions` v1)
+- **File:** `ExtensionApi.cs`, `ExtensionInstaller.cs`, `ExtensionManager.cs`, `ExtensionHostContext.cs`, `MainWindow.Extensions.cs`
+- **Instalasi & Keamanan:** Mengambil aset `.zip` hanya dari host HTTPS GitHub allowlisted (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) atau `.zip` lokal dengan batas 25 MB / 200 file, anti zip-slip, validasi ID/entry assembly, dan dialog konfirmasi trust.
+- **In-Memory Loading & Zero-Lock Uninstall:** `ExtensionManager` memuat DLL lewat `Assembly.Load(File.ReadAllBytes(...))` (serta `AssemblyResolve` scoped ke add-on aktif/loading) agar file DLL tidak pernah dikunci OS saat Uninstall. Saat Update menimpa add-on yang pernah dimuat di sesi aktif, folder `data/` dipertahankan dan status beralih ke `PendingRestart` hingga restart (`RestartSelf("--wait-pid ...")`).
+- **Koordinasi Fokus & Anti-AFK:** `ExtensionFocusLock` memastikan Anti-AFK dan add-on tidak pernah berebut jendela. `TryBorrowInstanceFocus` memakai `AntiAfkKeeper.BorrowWindowFocus` yang melindungi user lewat `PhysicalInputMonitor`, melarang borrow saat window `IsDocked`, dan melestarikan jam idle desktop asli melintasi `SendInput` sintetis (`SyntheticIdleLock`).
+
+## 8. In-App GitHub Self-Updater
+- **File:** `AppUpdater.cs`, `Program.cs`, `MainWindow.cs`
+- **Flow:** Startup check diam-diam (non-blocking) + cek manual di **Settings ▾** menanyakan GitHub Releases `NoOnesZ/RoMulti-RobloxInstance`. Bila ada versi lebih baru, status bar menampilkan pill `Update vX.Y.Z`.
+- **Atomic Swap & Rollback:** Download aset `.exe`/`.zip` ke file sementara dengan batas 25 MB, verifikasi PE header x64 (`MZ`, `e_lfanew`, `PE\0\0`, Machine `0x8664`), rename-swap `RoMulti.exe` → `RoMulti.exe.old`, jalankan proses baru dengan `--wait-pid <pid>`, lalu lakukan `RollbackSwap` jika start gagal. Proses baru otomatis menghapus `.old` sekali setelah memegang `AppMutexName`.

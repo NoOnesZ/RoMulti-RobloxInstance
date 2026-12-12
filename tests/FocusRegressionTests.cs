@@ -33,9 +33,11 @@ namespace RoMulti
         private static Stopwatch activated, keyStarted;
         private static bool minimized;
 
+        internal static uint FakeIdleMs = 5000;
         public static void Reset(int testCase)
         {
             Scenario=testCase;
+            FakeIdleMs = 5000;
             Switched = UserMoved = false;
             foreground = new IntPtr(20);
             activated = null; keyStarted = null; cursor = new POINT(); minimized = false;
@@ -71,7 +73,7 @@ namespace RoMulti
         public static bool IsMouseTransparentLayeredWindow(IntPtr hwnd){return Scenario==8 && hwnd==new IntPtr(40);}
 
         public static short GetAsyncKeyState(int vk){return 0;}
-        public static bool GetLastInputInfo(ref LASTINPUTINFO info){info.dwTime=unchecked((uint)Environment.TickCount-5000); return true;}
+        public static bool GetLastInputInfo(ref LASTINPUTINFO info){info.dwTime=unchecked((uint)Environment.TickCount-FakeIdleMs); return true;}
         public static bool PeekMessage(out MSG msg, IntPtr window, uint min, uint max, uint remove){msg=new MSG(); return false;}
         public static bool GetCursorPos(out POINT point){point=cursor;return true;}
         public static bool UserMovedDuringPulse()
@@ -215,15 +217,23 @@ namespace RoMulti
                 "Throwing onInstanceFocused hook runs in-focus and still restores original foreground");
 
             NativeMethods.Reset(0);
+            AntiAfkKeeper.ResetSyntheticIdleTrackingForTest();
+            NativeMethods.FakeIdleMs = 30000;
             IntPtr fgDuringBorrow = IntPtr.Zero;
-            bool borrowed = AntiAfkKeeper.BorrowWindowFocus(new IntPtr(10), 10, 0, canContinue =>
+            bool borrowed = AntiAfkKeeper.BorrowWindowFocus(new IntPtr(10), 10, 15000, canContinue =>
             {
                 fgDuringBorrow = NativeMethods.GetForegroundWindow();
+                NativeMethods.FakeIdleMs = 0; // simulate SendInput resetting Windows GetLastInputInfo
                 return canContinue();
             });
             Check(borrowed && fgDuringBorrow == new IntPtr(10) &&
-                NativeMethods.GetForegroundWindow() == new IntPtr(20),
-                "BorrowWindowFocus activates target window and restores original foreground");
+                NativeMethods.GetForegroundWindow() == new IntPtr(20) &&
+                AntiAfkKeeper.GetSystemIdleMs() >= 25000,
+                "BorrowWindowFocus activates target, restores foreground, and preserves pre-borrow idle across synthetic SendInput");
+
+            // Second scout right after first borrow must NOT be starved by synthetic SendInput
+            bool secondBorrowed = AntiAfkKeeper.BorrowWindowFocus(new IntPtr(11), 11, 15000, canContinue => canContinue());
+            Check(secondBorrowed, "Second consecutive BorrowWindowFocus is not starved by first borrow's synthetic input");
         }
     }
 }

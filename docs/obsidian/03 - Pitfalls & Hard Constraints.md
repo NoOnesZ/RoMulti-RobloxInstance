@@ -5,7 +5,7 @@ tags:
   - constraints
   - pitfalls
   - lessons-learned
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # Pitfalls & Hard Constraints
@@ -56,3 +56,8 @@ Temuan direproduksi pada `c4ace54`. Kandidat v1.4.1 memuat perbaikan dengan regr
    - `XamlReader.Parse` untuk template `ScrollBar` / `ComboBox` wajib menyertakan `xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'`.
 7. **DWM Thumbnail Overlap:** `DwmRegisterThumbnail` menggambar di atas piksel WPF. Jangan menaruh tombol/overlay WPF di atas area live video thumbnail.
 8. **`Install.ps1` + Elevated RoMulti:** `Get-Process -Name RoMulti` dari user biasa menghasilkan `$_.Path == $null` untuk proses elevated. Cek `$null -eq $p` dan tangkap `IOException`/`UnauthorizedAccessException` di `File.Replace`.
+9. **`SendInput` Mereset `GetLastInputInfo` (Multi-Scout & Anti-AFK Starvation):** `SendInput` sintetis saat Auto-Peek mereset jam idle Windows ke `0ms` sehingga Scout #2 langsung gagal cek idle 15 detik dan Anti-AFK tidak pernah mencapai idle 2 menit. Solusi: `AntiAfkKeeper.BorrowWindowFocus` melestarikan jam idle pra-borrow via `SyntheticIdleLock` (`GetSystemIdleMs()`), dan `CloverExtension` mengecek `IsUserPhysicallyActive(15000)` sekali per batch Auto-Peek.
+10. **Zero-SDK `csc.exe` + WinMD `AsTask<T>` Mismatch (Add-On WinRT):** `System.Runtime.WindowsRuntime.dll` terikat ke identitas `Windows.winmd` SDK sehingga memanggil `WindowsRuntimeSystemExtensions.AsTask<T>` terhadap `C:\Windows\System32\WinMetadata\Windows.Foundation.winmd` gagal compile (`CS1503`). Selalu pakai bridge manual `TaskCompletionSource<T>` (`AwaitOp<T>`) pada add-on WinRT.
+11. **DPI Scaling pada `SendInput` Absolute Mouse:** Jangan gunakan `SystemParameters.VirtualScreen*` (WPF DIP) untuk `SendInput(MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)` karena meleset pada layar DPI > 100%. Gunakan `GetSystemMetrics(SM_*VIRTUALSCREEN)` dalam piksel fisik, clamp ke `[0, 65535]`, dan verifikasi posisi kursor dengan `GetCursorPos` sebelum klik.
+12. **In-Process `Assembly.Load(byte[])` Tidak Bisa Unload di .NET 4.x:** Add-on yang pernah dimuat tidak dapat di-hot-reload di AppDomain yang sama; pembaruan wajib menandai `PendingRestart` dan memakai `RestartSelf("--wait-pid <pid>")`.
+13. **Lebar Top Bar `MainWindow.MinWidth = 980px`:** Ruang bersih top bar hanya `964px`. Setelah menambah tombol atau tab baru di top bar, wajib verifikasi ukuran terukur tetap `≤ 964px` (jangan sampai terpotong).

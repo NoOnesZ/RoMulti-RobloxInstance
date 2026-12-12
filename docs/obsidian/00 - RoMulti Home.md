@@ -5,7 +5,7 @@ tags:
   - moc
   - roblox
   - windows
-updated: 2026-12-11
+updated: 2026-12-13
 repo: https://github.com/NoOnesZ/RoMulti-RobloxInstance
 path: D:\Roblox\Romulti\RoMulti
 ---
@@ -28,6 +28,7 @@ path: D:\Roblox\Romulti\RoMulti
 | :--- | :--- |
 | **Repo Lokal** | `D:\Roblox\Romulti\RoMulti` |
 | **GitHub Repo** | `https://github.com/NoOnesZ/RoMulti-RobloxInstance` |
+| **Add-On Repo (Clover)** | `D:\Roblox\Romulti\CloverEventWatcher` (`https://github.com/NoOnesZ/Clover-Retribution-Event-Watcher`, `v1.6.0`) |
 | **Toolchain** | `.NET Framework 4.x` (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`, **C# 5**) |
 | **Build Exe** | `powershell -ExecutionPolicy Bypass -File .\build.ps1` |
 | **Build Package ZIP** | `powershell -ExecutionPolicy Bypass -File .\package.ps1` |
