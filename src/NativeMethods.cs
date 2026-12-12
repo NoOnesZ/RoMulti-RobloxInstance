@@ -358,6 +358,13 @@ namespace RoMulti
         [DllImport("psapi.dll", SetLastError = true)]
         public static extern bool EmptyWorkingSet(IntPtr hProcess);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetProcessWorkingSetSizeEx(
+            IntPtr hProcess,
+            UIntPtr dwMinimumWorkingSetSize,
+            UIntPtr dwMaximumWorkingSetSize,
+            uint Flags);
+
         public const uint GW_HWNDNEXT = 2;
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TRANSPARENT = 0x00000020;

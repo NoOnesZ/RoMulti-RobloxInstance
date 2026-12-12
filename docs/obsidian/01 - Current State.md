@@ -19,7 +19,7 @@ Kembali ke [[00 - RoMulti Home]].
 - **Standalone Add-On Repo:** `D:\Roblox\Romulti\CloverEventWatcher` (branch `master`, GitHub release **`v1.6.0`** di `NoOnesZ/Clover-Retribution-Event-Watcher`)
 - **Latest GitHub Release:** **`v1.5.0`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.5.0
 - **Working Tree:** Post-`v1.5.0` audit & polish pass (perbaikan bug concurrency/security/DPI/OCR/UX, pembersihan dead code & file usang, plus perluasan regression test; siap di-commit lokal dan menunggu konfirmasi user untuk rilis patch baru).
-- **Verifikasi Lokal:** `RoMulti/test.ps1` **58/58 PASS**, `CloverEventWatcher/test.ps1` **16/16 PASS**, `LayoutCheck.exe` (`MinWidth = 980px`) **PASS**, dan `CloverE2E.exe` (load ZIP → render WPF `CloverView` → toggle Watcher → zero-lock Uninstall) **PASS**.
+- **Verifikasi Lokal:** `RoMulti/test.ps1` **64/64 PASS**, `CloverEventWatcher/test.ps1` **16/16 PASS**, `LayoutCheck.exe` (`MinWidth = 980px`) **PASS**, dan `CloverE2E.exe` (load ZIP → render WPF `CloverView` → toggle Watcher → zero-lock Uninstall) **PASS**.
 
 ## Daftar File Source (`src/`)
 

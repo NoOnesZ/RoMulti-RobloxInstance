@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
@@ -200,6 +203,60 @@ namespace RoMulti
             Check(AfkOptimizer.RestoreOwnedPowerPlan(Guid.NewGuid(), saved,
                 target => { throw new InvalidOperationException("Overrode the new power plan"); }),
                 "Power-plan restoration leaves the user's new selection in place");
+
+            CheckRamTrimTargetSelection();
+        }
+
+        private static void CheckRamTrimTargetSelection()
+        {
+            var mainWin = new RobloxWindowInfo { Handle = new IntPtr(101) };
+            var afkDockedWin = new RobloxWindowInfo { Handle = new IntPtr(202) };
+            var mainInst = new RobloxInstanceInfo { ProcessId = 10, Role = InstanceRole.Main };
+            mainInst.Windows.Add(mainWin);
+            var afkInst = new RobloxInstanceInfo { ProcessId = 20, Role = InstanceRole.AfkSaver };
+            afkInst.Windows.Add(afkDockedWin);
+            var windowlessAfk = new RobloxInstanceInfo { ProcessId = 30, Role = InstanceRole.AfkSaver };
+
+            var autoTargets = AfkOptimizer.SelectRamTrimTargets(
+                new[] { mainInst, afkInst, windowlessAfk },
+                foregroundHwnd: new IntPtr(999),
+                isManual: false);
+            Check(autoTargets.Count == 2 && autoTargets.Any(x => x.ProcessId == 20) && autoTargets.Any(x => x.ProcessId == 30),
+                "Auto RAM trim includes docked and windowless AFK accounts when not foreground");
+
+            var autoSkipFg = AfkOptimizer.SelectRamTrimTargets(
+                new[] { afkInst },
+                foregroundHwnd: afkDockedWin.Handle,
+                isManual: false);
+            Check(autoSkipFg.Count == 0, "Auto RAM trim skips an AFK account while it is actively foreground");
+
+            var manualWithAfk = AfkOptimizer.SelectRamTrimTargets(
+                new[] { mainInst, afkInst },
+                foregroundHwnd: afkDockedWin.Handle,
+                isManual: true);
+            Check(manualWithAfk.Count == 1 && manualWithAfk[0].ProcessId == 20,
+                "Manual Optimize RAM always trims AFK Saver accounts even when docked");
+
+            var manualSelectedMain = AfkOptimizer.SelectRamTrimTargets(
+                new[] { mainInst, afkInst },
+                foregroundHwnd: IntPtr.Zero,
+                isManual: true,
+                preferredPid: 10);
+            Check(manualSelectedMain.Count == 2 && manualSelectedMain.Any(x => x.ProcessId == 10),
+                "Manual Trim RAM with a selected Main PID trims both the selected account and AFK Saver accounts");
+
+            var manualMainOnly = AfkOptimizer.SelectRamTrimTargets(
+                new[] { mainInst },
+                foregroundHwnd: new IntPtr(999),
+                isManual: true);
+            Check(manualMainOnly.Count == 1 && manualMainOnly[0].ProcessId == 10,
+                "Manual Optimize RAM falls back to non-foreground Main accounts when no AFK Saver accounts exist");
+
+            double beforeMb, afterMb;
+            string trimErr;
+            bool trimmedSelf = AfkOptimizer.TrimWorkingSet(Process.GetCurrentProcess().Id, out beforeMb, out afterMb, out trimErr);
+            Check(trimmedSelf && beforeMb > 0 && trimErr == null,
+                "AfkOptimizer.TrimWorkingSet trims current process cleanly without error");
         }
     }
 }
