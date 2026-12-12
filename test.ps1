@@ -21,12 +21,20 @@ try {
     $wpf = Join-Path $framework "WPF"
     $stateRefs = $commonRefs + @(
         "/r:$wpf\PresentationFramework.dll", "/r:$wpf\PresentationCore.dll",
-        "/r:$wpf\WindowsBase.dll", "/r:$framework\System.Xaml.dll"
+        "/r:$wpf\WindowsBase.dll", "/r:$framework\System.Xaml.dll",
+        "/r:$framework\System.Net.Http.dll", "/r:$framework\System.Web.Extensions.dll",
+        "/r:$framework\System.IO.Compression.dll", "/r:$framework\System.IO.Compression.FileSystem.dll"
     )
     & $compiler /nologo /platform:x64 "/out:$stateExe" /main:RoMulti.StateRegressionTests @stateRefs @stateSources (Join-Path $tests "StateRegressionTests.cs")
     if ($LASTEXITCODE -ne 0) { throw "State regression build failed." }
     & $stateExe $testRoot
     if ($LASTEXITCODE -ne 0) { throw "State regressions failed." }
+
+    $extExe = Join-Path $testRoot "Extensions.exe"
+    & $compiler /nologo /platform:x64 "/out:$extExe" /main:RoMulti.ExtensionRegressionTests @stateRefs @stateSources (Join-Path $tests "ExtensionRegressionTests.cs")
+    if ($LASTEXITCODE -ne 0) { throw "Extension regression build failed." }
+    & $extExe $testRoot
+    if ($LASTEXITCODE -ne 0) { throw "Extension regressions failed." }
 }
 finally {
     $resolved = (Resolve-Path -LiteralPath $testRoot).ProviderPath

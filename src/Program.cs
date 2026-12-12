@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Windows;
 
@@ -6,8 +7,44 @@ namespace RoMulti
 {
     internal static class Program
     {
-        internal const string Version = "1.4.1";
+        internal const string Version = "1.5.0";
         private const string AppMutexName = "RoMulti_SingleInstance_AppGuard";
+
+        internal static bool TryParseWaitPidArg(string[] args, out int pid)
+        {
+            pid = 0;
+            if (args == null || args.Length < 2) return false;
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (string.Equals(args[i], "--wait-pid", StringComparison.Ordinal))
+                {
+                    int parsed;
+                    if (int.TryParse(args[i + 1], out parsed) && parsed > 0)
+                    {
+                        pid = parsed;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        private static void WaitForPreviousProcessIfRequested(string[] args)
+        {
+            int waitPid;
+            if (!TryParseWaitPidArg(args, out waitPid)) return;
+            try
+            {
+                using (var proc = Process.GetProcessById(waitPid))
+                {
+                    proc.WaitForExit(8000);
+                }
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+        }
 
         [STAThread]
         public static void Main(string[] args)
@@ -18,9 +55,28 @@ namespace RoMulti
                 return;
             }
 
-            bool createdNew;
-            using (var mutex = new Mutex(true, AppMutexName, out createdNew))
+            bool waitedForPrevious = false;
+            int waitPid;
+            if (TryParseWaitPidArg(args, out waitPid))
             {
+                waitedForPrevious = true;
+                WaitForPreviousProcessIfRequested(args);
+            }
+
+            Mutex mutex = null;
+            bool createdNew = false;
+            try
+            {
+                int attempts = waitedForPrevious ? 15 : 1;
+                for (int i = 0; i < attempts; i++)
+                {
+                    mutex = new Mutex(true, AppMutexName, out createdNew);
+                    if (createdNew) break;
+                    mutex.Dispose();
+                    mutex = null;
+                    if (i + 1 < attempts) Thread.Sleep(200);
+                }
+
                 if (!createdNew)
                 {
                     MessageBox.Show(
@@ -46,6 +102,10 @@ namespace RoMulti
                 };
 
                 app.Run(new MainWindow());
+            }
+            finally
+            {
+                if (mutex != null) mutex.Dispose();
             }
         }
     }
