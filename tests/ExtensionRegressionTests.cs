@@ -1,8 +1,13 @@
 using System;
+using System.CodeDom.Compiler;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
 using System.Text;
+using System.Windows;
+using Microsoft.CSharp;
 using RoMulti.Extensions;
 
 namespace RoMulti
@@ -20,6 +25,9 @@ namespace RoMulti
             Run("GitHub URL parser, host allowlist, and release asset selector", TestGitHubUrlParsingAndAllowlist);
             Run("Zip staging rejects zip-slip, missing manifest, and missing DLL", TestZipSlipAndLimitsRejected);
             Run("Stage, commit, update preserves data dir, and uninstall deletes cleanly", TestStageCommitUpdatePreservesDataAndUninstall);
+            Run("ExtensionManager loads in-memory DLL, defers CreateView, and uninstalls without file lock", TestLoadInMemoryAndUninstallWithoutFileLock);
+            Run("ExtensionManager flags PendingRestart on same-session update and reinstall", TestSameSessionReinstallAndUpdateFlagsPendingRestart);
+            Run("ExtensionManager isolates throwing extensions without affecting healthy addons", TestFaultyExtensionIsolated);
             return _failures == 0 ? 0 : 1;
         }
 
@@ -232,6 +240,218 @@ namespace RoMulti
                 "Expected uninstall to delete entire extension folder");
             Assert(ExtensionInstaller.LoadRegistry(extRoot).Count == 0,
                 "Expected registry to be empty after uninstall");
+        }
+
+        private sealed class FakeHost : IRoMultiHost, IExtensionHostEvents
+        {
+            public int ApiVersion { get { return ExtensionApi.CurrentApiVersion; } }
+            public string HostVersion { get { return Program.Version; } }
+            public string ExtensionDataDir { get; set; }
+            public ExtensionThemePalette CurrentTheme { get { return new ExtensionThemePalette { IsDark = true }; } }
+            public List<string> Logs = new List<string>();
+            public IReadOnlyList<ExtensionInstanceSnapshot> GetInstances() { return new List<ExtensionInstanceSnapshot>(); }
+            public bool TryAcquireFocusLock(string ownerId, string reason, out IDisposable lease) { lease = null; return false; }
+            public bool TryBorrowInstanceFocus(int processId, string reason, int minIdleMs, Func<Func<bool>, bool> onFocused) { return false; }
+            public bool IsUserPhysicallyActive(int minIdleMs) { return false; }
+            public bool FocusInstanceWindow(int processId) { return false; }
+            public string GetSharedDiscordWebhookUrl() { return ""; }
+            public void Log(string level, string message) { Logs.Add(level + ":" + message); }
+            public void ShowNotification(string title, string message, bool isWarning) { }
+            public event Action<IReadOnlyList<ExtensionInstanceSnapshot>> InstancesUpdated;
+            public event Action<ExtensionThemePalette> ThemeChanged;
+            public event Action<int, Func<bool>> AntiAfkInstanceFocused;
+            public void RaiseInstancesUpdated(IReadOnlyList<ExtensionInstanceSnapshot> s) { var h = InstancesUpdated; if (h != null) h(s); }
+            public void RaiseThemeChanged(ExtensionThemePalette p) { var h = ThemeChanged; if (h != null) h(p); }
+            public void RaiseAntiAfkInstanceFocused(int pid, Func<bool> c) { var h = AntiAfkInstanceFocused; if (h != null) h(pid, c); }
+        }
+
+        private static string CompileTestAddonZip(string id, string version, string assemblyFileName, string typeName, string csSource)
+        {
+            string buildDir = Path.Combine(_workRoot, "addon-build-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(buildDir);
+            string dllPath = Path.Combine(buildDir, assemblyFileName);
+
+            using (var provider = new CSharpCodeProvider())
+            {
+                var parms = new CompilerParameters
+                {
+                    GenerateExecutable = false,
+                    OutputAssembly = dllPath,
+                    IncludeDebugInformation = false
+                };
+                parms.ReferencedAssemblies.Add(Assembly.GetExecutingAssembly().Location);
+                parms.ReferencedAssemblies.Add(typeof(UIElement).Assembly.Location);
+                parms.ReferencedAssemblies.Add(typeof(FrameworkElement).Assembly.Location);
+                parms.ReferencedAssemblies.Add(typeof(System.Windows.Threading.DispatcherObject).Assembly.Location);
+                parms.ReferencedAssemblies.Add(typeof(System.Xaml.XamlReader).Assembly.Location);
+                parms.ReferencedAssemblies.Add("System.dll");
+                parms.ReferencedAssemblies.Add("System.Core.dll");
+
+                var res = provider.CompileAssemblyFromSource(parms, csSource);
+                if (res.Errors.HasErrors)
+                {
+                    string errs = string.Join("; ", res.Errors.Cast<CompilerError>().Select(e => e.ErrorText));
+                    throw new InvalidOperationException("Test addon compile failed: " + errs);
+                }
+            }
+
+            string manifest = string.Format(
+                "{{\"id\":\"{0}\",\"name\":\"{0}\",\"version\":\"{1}\",\"apiVersion\":1,\"author\":\"Test\",\"entryAssembly\":\"{2}\",\"entryType\":\"{3}\"}}",
+                id, version, assemblyFileName, typeName);
+            return CreateZip(id + "-" + version, new Dictionary<string, byte[]>
+            {
+                { "manifest.json", Encoding.UTF8.GetBytes(manifest) },
+                { assemblyFileName, File.ReadAllBytes(dllPath) }
+            });
+        }
+
+        private static string BuildGoodAddonSource(string ns, string cls, string id, string version, string markerFile)
+        {
+            return string.Format(@"
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Windows;
+using RoMulti.Extensions;
+namespace {0} {{
+    public sealed class {1} : IRoMultiExtension {{
+        private IRoMultiHost _host;
+        public string Id {{ get {{ return ""{2}""; }} }}
+        public string DisplayName {{ get {{ return ""{2}""; }} }}
+        public string Version {{ get {{ return ""{3}""; }} }}
+        public bool HasActiveBackgroundWork {{ get {{ return true; }} }}
+        public void Initialize(IRoMultiHost host) {{
+            _host = host;
+            File.WriteAllText(Path.Combine(host.ExtensionDataDir, ""{4}""), ""init:"" + Version);
+            host.InstancesUpdated += list => File.AppendAllText(Path.Combine(host.ExtensionDataDir, ""{4}""), ""|inst:"" + list.Count);
+            host.AntiAfkInstanceFocused += (pid, can) => File.AppendAllText(Path.Combine(host.ExtensionDataDir, ""{4}""), ""|afk:"" + pid);
+        }}
+        public UIElement CreateView() {{
+            File.AppendAllText(Path.Combine(_host.ExtensionDataDir, ""{4}""), ""|view"");
+            return null;
+        }}
+        public void OnActiveChanged(bool isSelectedInUi) {{ }}
+        public void Dispose() {{
+            if (_host != null && Directory.Exists(_host.ExtensionDataDir))
+                File.AppendAllText(Path.Combine(_host.ExtensionDataDir, ""{4}""), ""|disposed"");
+        }}
+    }}
+}}", ns, cls, id, version, markerFile);
+        }
+
+        private static void TestLoadInMemoryAndUninstallWithoutFileLock()
+        {
+            string extRoot = Path.Combine(_workRoot, "mgr-load-" + Guid.NewGuid().ToString("N"));
+            string zip = CompileTestAddonZip("good-addon", "1.0.0", "GoodAddon1.dll", "GoodNs1.GoodExt1",
+                BuildGoodAddonSource("GoodNs1", "GoodExt1", "good-addon", "1.0.0", "state.txt"));
+
+            var logs = new List<string>();
+            using (var mgr = new ExtensionManager(extRoot, (rec, dataDir) => new FakeHost { ExtensionDataDir = dataDir }, (lvl, msg) => logs.Add(lvl + ":" + msg)))
+            {
+                string err;
+                using (var staged = ExtensionInstaller.StageZipFile(zip, "good.zip", null, out err))
+                {
+                    Assert(staged != null, "Stage failed: " + err);
+                    var entry = mgr.InstallOrUpdate(staged, out err);
+                    Assert(entry != null && err == null && entry.Status == ExtensionRuntimeStatus.Active,
+                        "Expected Active entry, got " + (entry == null ? "null" : entry.Status.ToString()) + " err=" + err);
+                }
+
+                string markerPath = Path.Combine(extRoot, "good-addon", "data", "state.txt");
+                string state = File.ReadAllText(markerPath);
+                Assert(state == "init:1.0.0", "Expected Initialize without CreateView, got: " + state);
+                Assert(mgr.HasActiveBackgroundWork, "Expected HasActiveBackgroundWork == true");
+
+                mgr.NotifyInstancesUpdated(new List<ExtensionInstanceSnapshot> { new ExtensionInstanceSnapshot { ProcessId = 42 } });
+                mgr.NotifyAntiAfkInstanceFocused(42, () => true);
+                state = File.ReadAllText(markerPath);
+                Assert(state.Contains("|inst:1") && state.Contains("|afk:42"), "Expected instance & anti-afk events delivered: " + state);
+
+                Assert(mgr.Uninstall("good-addon", out err) && err == null, "Expected uninstall without file lock error: " + err);
+                Assert(!Directory.Exists(Path.Combine(extRoot, "good-addon")), "Expected extension dir deleted immediately");
+                Assert(!mgr.HasActiveBackgroundWork, "Expected HasActiveBackgroundWork == false after uninstall");
+            }
+        }
+
+        private static void TestSameSessionReinstallAndUpdateFlagsPendingRestart()
+        {
+            string extRoot = Path.Combine(_workRoot, "mgr-restart-" + Guid.NewGuid().ToString("N"));
+            string zip1 = CompileTestAddonZip("upd-addon", "1.0.0", "UpdAddon1.dll", "UpdNs.UpdExt",
+                BuildGoodAddonSource("UpdNs", "UpdExt", "upd-addon", "1.0.0", "state.txt"));
+            string zip2 = CompileTestAddonZip("upd-addon", "1.1.0", "UpdAddon1.dll", "UpdNs.UpdExt",
+                BuildGoodAddonSource("UpdNs", "UpdExt", "upd-addon", "1.1.0", "state.txt"));
+
+            using (var mgr = new ExtensionManager(extRoot, (rec, dataDir) => new FakeHost { ExtensionDataDir = dataDir }, (l, m) => { }))
+            {
+                string err;
+                using (var s1 = ExtensionInstaller.StageZipFile(zip1, "v1.zip", null, out err))
+                {
+                    var e1 = mgr.InstallOrUpdate(s1, out err);
+                    Assert(e1 != null && e1.Status == ExtensionRuntimeStatus.Active, "Expected v1 Active");
+                }
+                string keepFile = Path.Combine(extRoot, "upd-addon", "data", "keep.json");
+                File.WriteAllText(keepFile, "keep-me");
+
+                using (var s2 = ExtensionInstaller.StageZipFile(zip2, "v2.zip", null, out err))
+                {
+                    var e2 = mgr.InstallOrUpdate(s2, out err);
+                    Assert(e2 != null && e2.Status == ExtensionRuntimeStatus.PendingRestart && e2.Record.PendingRestart,
+                        "Expected same-session update to flag PendingRestart");
+                }
+                Assert(File.Exists(keepFile) && File.ReadAllText(keepFile) == "keep-me", "Expected update to preserve data dir");
+
+                Assert(mgr.Uninstall("upd-addon", out err), "Expected uninstall before reinstall to succeed");
+                using (var s3 = ExtensionInstaller.StageZipFile(zip2, "v2.zip", null, out err))
+                {
+                    var e3 = mgr.InstallOrUpdate(s3, out err);
+                    Assert(e3 != null && e3.Status == ExtensionRuntimeStatus.PendingRestart,
+                        "Expected same-session reinstall of previously loaded ID to flag PendingRestart");
+                }
+            }
+        }
+
+        private static void TestFaultyExtensionIsolated()
+        {
+            string extRoot = Path.Combine(_workRoot, "mgr-fault-" + Guid.NewGuid().ToString("N"));
+            string faultySrc = @"
+using System;
+using System.Windows;
+using RoMulti.Extensions;
+namespace FaultyNs {
+    public sealed class FaultyExt : IRoMultiExtension {
+        public string Id { get { return ""faulty-addon""; } }
+        public string DisplayName { get { return ""Faulty""; } }
+        public string Version { get { return ""1.0.0""; } }
+        public bool HasActiveBackgroundWork { get { throw new InvalidOperationException(""boom-bg""); } }
+        public void Initialize(IRoMultiHost host) { throw new InvalidOperationException(""boom-init""); }
+        public UIElement CreateView() { return null; }
+        public void OnActiveChanged(bool s) { }
+        public void Dispose() { }
+    }
+}";
+            string faultyZip = CompileTestAddonZip("faulty-addon", "1.0.0", "FaultyAddon.dll", "FaultyNs.FaultyExt", faultySrc);
+            string goodZip = CompileTestAddonZip("healthy-addon", "1.0.0", "HealthyAddon.dll", "HealthyNs.HealthyExt",
+                BuildGoodAddonSource("HealthyNs", "HealthyExt", "healthy-addon", "1.0.0", "ok.txt"));
+
+            string err;
+            using (var sf = ExtensionInstaller.StageZipFile(faultyZip, "f.zip", null, out err))
+                ExtensionInstaller.CommitStagedPackage(extRoot, sf, false, out err);
+            using (var sg = ExtensionInstaller.StageZipFile(goodZip, "g.zip", null, out err))
+                ExtensionInstaller.CommitStagedPackage(extRoot, sg, false, out err);
+
+            using (var mgr = new ExtensionManager(extRoot, (rec, dataDir) => new FakeHost { ExtensionDataDir = dataDir }, (l, m) => { }))
+            {
+                mgr.LoadInstalledRegistry();
+                mgr.InitializeAllEnabled();
+
+                var faulty = mgr.Extensions.First(x => x.Record.Id == "faulty-addon");
+                var healthy = mgr.Extensions.First(x => x.Record.Id == "healthy-addon");
+                Assert(faulty.Status == ExtensionRuntimeStatus.Error && faulty.ErrorMessage.Contains("boom-init"),
+                    "Expected faulty addon marked Error with boom-init");
+                Assert(healthy.Status == ExtensionRuntimeStatus.Active,
+                    "Expected healthy addon to stay Active despite sibling failure");
+                Assert(mgr.HasActiveBackgroundWork, "Expected healthy addon background work reported safely");
+            }
         }
     }
 }
