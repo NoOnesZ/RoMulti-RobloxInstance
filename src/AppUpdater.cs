@@ -59,14 +59,14 @@ namespace RoMulti
                     return info;
                 }
 
-                string tag = GetString(root, "tag_name");
+                string tag = ExtensionInstaller.ReadJsonString(root, "tag_name");
                 if (string.IsNullOrWhiteSpace(tag))
                 {
                     info.Error = "GitHub release is missing tag_name.";
                     return info;
                 }
 
-                string htmlUrl = GetString(root, "html_url");
+                string htmlUrl = ExtensionInstaller.ReadJsonString(root, "html_url");
                 Uri htmlUri;
                 if (!string.IsNullOrWhiteSpace(htmlUrl) &&
                     Uri.TryCreate(htmlUrl, UriKind.Absolute, out htmlUri) &&
@@ -76,7 +76,7 @@ namespace RoMulti
                 }
 
                 info.LatestVersion = tag.Trim().TrimStart('v', 'V');
-                info.ReleaseNotes = (GetString(root, "body") ?? "").Trim();
+                info.ReleaseNotes = (ExtensionInstaller.ReadJsonString(root, "body") ?? "").Trim();
                 info.IsUpdateAvailable = ExtensionInstaller.IsVersionNewer(tag, currentVersion);
 
                 object assetsObj;
@@ -90,8 +90,8 @@ namespace RoMulti
                     {
                         var asset = item as Dictionary<string, object>;
                         if (asset == null) continue;
-                        string name = GetString(asset, "name") ?? "";
-                        string url = GetString(asset, "browser_download_url") ?? "";
+                        string name = ExtensionInstaller.ReadJsonString(asset, "name") ?? "";
+                        string url = ExtensionInstaller.ReadJsonString(asset, "browser_download_url") ?? "";
                         Uri parsed;
                         if (!Uri.TryCreate(url, UriKind.Absolute, out parsed) || !ExtensionInstaller.IsAllowedDownloadUri(parsed))
                             continue;
@@ -113,7 +113,7 @@ namespace RoMulti
                     info.DownloadUrl = zipUrl;
                     info.AssetIsZip = true;
                 }
-                else
+                else if (info.IsUpdateAvailable)
                 {
                     info.Error = "No valid HTTPS RoMulti .exe or .zip asset was found in the latest GitHub release.";
                 }
@@ -145,12 +145,36 @@ namespace RoMulti
                     return false;
                 }
 
-                byte[] header = new byte[2];
                 using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    if (fs.Read(header, 0, 2) != 2 || header[0] != (byte)'M' || header[1] != (byte)'Z')
+                    byte[] dos = new byte[64];
+                    if (fs.Read(dos, 0, 64) != 64 || dos[0] != (byte)'M' || dos[1] != (byte)'Z')
                     {
                         error = "Downloaded file is not a valid Windows executable.";
+                        return false;
+                    }
+
+                    int peOffset = BitConverter.ToInt32(dos, 60);
+                    if (peOffset < 64 || peOffset > fi.Length - 6)
+                    {
+                        error = "Downloaded executable has an invalid PE header offset.";
+                        return false;
+                    }
+
+                    fs.Seek(peOffset, SeekOrigin.Begin);
+                    byte[] peHead = new byte[6];
+                    if (fs.Read(peHead, 0, 6) != 6 ||
+                        peHead[0] != (byte)'P' || peHead[1] != (byte)'E' ||
+                        peHead[2] != 0 || peHead[3] != 0)
+                    {
+                        error = "Downloaded executable is missing a valid PE signature.";
+                        return false;
+                    }
+
+                    ushort machine = BitConverter.ToUInt16(peHead, 4);
+                    if (machine != 0x8664)
+                    {
+                        error = "Downloaded executable is not an x64 (AMD64) binary.";
                         return false;
                     }
                 }
@@ -196,6 +220,7 @@ namespace RoMulti
                         return false;
                     }
 
+                    bool exceeded = false;
                     long written = 0;
                     byte[] buffer = new byte[81920];
                     using (var src = target.Open())
@@ -207,11 +232,17 @@ namespace RoMulti
                             written += read;
                             if (written > MaxValidExeBytes)
                             {
-                                error = "Extracted executable exceeds 25 MB safety limit.";
-                                return false;
+                                exceeded = true;
+                                break;
                             }
                             dst.Write(buffer, 0, read);
                         }
+                    }
+                    if (exceeded)
+                    {
+                        ExtensionInstaller.TryDeleteFile(destExePath);
+                        error = "Extracted executable exceeds 25 MB safety limit.";
+                        return false;
                     }
                 }
                 return true;
@@ -219,7 +250,7 @@ namespace RoMulti
             catch (Exception ex)
             {
                 error = "Failed to extract RoMulti.exe from release zip: " + ex.Message;
-                TryDeleteFile(destExePath);
+                ExtensionInstaller.TryDeleteFile(destExePath);
                 return false;
             }
         }
@@ -256,12 +287,12 @@ namespace RoMulti
             }
             catch
             {
-                TryDeleteFile(stagedExe);
+                ExtensionInstaller.TryDeleteFile(stagedExe);
                 throw;
             }
             finally
             {
-                if (tempZip != null) TryDeleteFile(tempZip);
+                if (tempZip != null) ExtensionInstaller.TryDeleteFile(tempZip);
             }
         }
 
@@ -303,9 +334,22 @@ namespace RoMulti
             catch (Exception ex)
             {
                 error = ex.Message;
-                TryDeleteFile(stagedExePath);
+                ExtensionInstaller.TryDeleteFile(stagedExePath);
                 return false;
             }
+        }
+
+        public static void RollbackSwap(string currentExePath, string oldExePath)
+        {
+            if (string.IsNullOrWhiteSpace(currentExePath) || string.IsNullOrWhiteSpace(oldExePath)) return;
+            try
+            {
+                if (!File.Exists(oldExePath)) return;
+                if (File.Exists(currentExePath))
+                    File.Delete(currentExePath);
+                File.Move(oldExePath, currentExePath);
+            }
+            catch { }
         }
 
         public static void CleanupOldExecutable(string currentExePath)
@@ -325,22 +369,6 @@ namespace RoMulti
                     Thread.Sleep(250);
                 }
             }
-        }
-
-        private static string GetString(Dictionary<string, object> map, string key)
-        {
-            object val;
-            return map.TryGetValue(key, out val) && val != null ? val.ToString() : null;
-        }
-
-        private static void TryDeleteFile(string path)
-        {
-            try
-            {
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
-                    File.Delete(path);
-            }
-            catch { }
         }
     }
 }

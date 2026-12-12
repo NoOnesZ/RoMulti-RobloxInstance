@@ -37,6 +37,10 @@ namespace RoMulti
         private static readonly Random Rng = new Random();
         private static readonly Dictionary<int, int> PatrolStepByPid = new Dictionary<int, int>();
         private static readonly string FocusTracePath = Environment.GetEnvironmentVariable("ROMULTI_FOCUS_TRACE");
+        private static readonly object SyntheticIdleLock = new object();
+        private static bool _hasSyntheticBorrowTick;
+        private static uint _lastSyntheticBorrowInputTick;
+        private static DateTime _preservedIdleOriginUtc;
 
         private const ushort VK_W = 0x57;
         private const ushort VK_A = 0x41;
@@ -77,9 +81,33 @@ namespace RoMulti
             lii.cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.LASTINPUTINFO));
             if (NativeMethods.GetLastInputInfo(ref lii))
             {
-                return unchecked((uint)Environment.TickCount - lii.dwTime);
+                uint rawIdle = unchecked((uint)Environment.TickCount - lii.dwTime);
+                lock (SyntheticIdleLock)
+                {
+                    if (_hasSyntheticBorrowTick)
+                    {
+                        uint deltaFromBorrow = unchecked(lii.dwTime - _lastSyntheticBorrowInputTick);
+                        if (deltaFromBorrow <= 450u)
+                        {
+                            double preservedMs = (DateTime.UtcNow - _preservedIdleOriginUtc).TotalMilliseconds;
+                            if (preservedMs >= rawIdle)
+                                return preservedMs >= uint.MaxValue ? uint.MaxValue : (uint)preservedMs;
+                        }
+                        else
+                        {
+                            _hasSyntheticBorrowTick = false;
+                        }
+                    }
+                }
+                return rawIdle;
             }
             return 0;
+        }
+
+        internal static void ResetSyntheticIdleTrackingForTest()
+        {
+            lock (SyntheticIdleLock)
+                _hasSyntheticBorrowTick = false;
         }
 
         public static bool IsUserActivelyHoldingInput(int minIdleMs)
@@ -186,12 +214,16 @@ namespace RoMulti
             int pid,
             int minIdleMs,
             Func<Func<bool>, bool> onFocused,
-            CancellationToken cancellation = default(CancellationToken))
+            CancellationToken cancellation = default(CancellationToken),
+            Action<Exception> onError = null)
         {
             if (hwnd == IntPtr.Zero || pid <= 0 || onFocused == null || cancellation.IsCancellationRequested)
                 return false;
             if (minIdleMs > 0 && IsUserActivelyHoldingInput(minIdleMs))
                 return false;
+
+            uint preIdleMs = GetSystemIdleMs();
+            DateTime idleOriginBeforeBorrow = DateTime.UtcNow.AddMilliseconds(-preIdleMs);
 
             uint targetOwner;
             if (NativeMethods.GetWindowThreadProcessId(hwnd, out targetOwner) == 0 || targetOwner != (uint)pid)
@@ -234,7 +266,11 @@ namespace RoMulti
                     if (settled)
                     {
                         try { completed = onFocused(canContinue); }
-                        catch { completed = false; }
+                        catch (Exception ex)
+                        {
+                            completed = false;
+                            if (onError != null) { try { onError(ex); } catch { } }
+                        }
                     }
                 }
                 finally
@@ -248,6 +284,23 @@ namespace RoMulti
                             RestoreBorrowedFocus(hwnd, pid, expectedForeground, originalOwner, minimized);
                             if (minimized && NativeMethods.GetForegroundWindow() == expectedForeground)
                                 NativeMethods.ShowWindowAsync(hwnd, NativeMethods.SW_SHOWMINNOACTIVE);
+                        }
+                    }
+
+                    // Preserve the user's real idle origin across synthetic SendInput calls made inside
+                    // BorrowWindowFocus so periodic extension peeks do not starve Anti-AFK or sibling scouts.
+                    if (!activity.HasPhysicalInput())
+                    {
+                        var postLii = new NativeMethods.LASTINPUTINFO();
+                        postLii.cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.LASTINPUTINFO));
+                        if (NativeMethods.GetLastInputInfo(ref postLii))
+                        {
+                            lock (SyntheticIdleLock)
+                            {
+                                _preservedIdleOriginUtc = idleOriginBeforeBorrow;
+                                _lastSyntheticBorrowInputTick = postLii.dwTime;
+                                _hasSyntheticBorrowTick = true;
+                            }
                         }
                     }
                 }

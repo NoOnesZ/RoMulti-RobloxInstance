@@ -94,6 +94,7 @@ namespace RoMulti
         private string _lastSavedSessionPayload;
         private AntiAfkMode _antiAfkMode = AntiAfkMode.ClickOnly;
         private int _antiAfkIntervalMinutes = 8;
+        private readonly CancellationTokenSource _shutdownCts = new CancellationTokenSource();
         private CancellationTokenSource _antiAfkPulseCancellation;
         private bool _waitingToClose;
         private bool _updatingRows;
@@ -281,10 +282,12 @@ namespace RoMulti
         private async Task OnLoadedAsync()
         {
             string error = await Task.Run(() => RobloxGraphicsSettings.RestorePendingPreset());
-            if (error != null && !_closed) Log("WARN", error);
+            if (_closed) return;
+            if (error != null) Log("WARN", error);
             InitializeExtensionsHost();
             AwaitUi(CheckAppUpdateAsync(silent: true));
             await RefreshAsync(allowAutoActions: _autoUnlockToggle.IsChecked == true, forceHandleScan: true);
+            if (_closed) return;
             AfkOptimizer.TrimSelfWorkingSet();
         }
 
@@ -539,7 +542,7 @@ namespace RoMulti
             launchBtn.Padding = new Thickness(8, 4, 8, 4);
             launchBtn.Margin = new Thickness(0, 0, 4, 0);
             launchBtn.ToolTip = "Launch a new Roblox instance";
-            launchBtn.Click += (s, e) => LaunchNewRoblox(forceLowSpec: false);
+            launchBtn.Click += (s, e) => AwaitUi(LaunchNewRobloxAsync(forceLowSpec: false));
             right.Children.Add(launchBtn);
 
             var gamesBtn = CreateButton("Games ▾", BgElevated, TextPrimary, BorderSubtle);
@@ -912,7 +915,7 @@ namespace RoMulti
             launchAfkBtn.Click += (s, e) =>
             {
                 _settingsPopup.IsOpen = false;
-                LaunchNewRoblox(forceLowSpec: true);
+                AwaitUi(LaunchNewRobloxAsync(forceLowSpec: true));
             };
             stack.Children.Add(launchAfkBtn);
 
@@ -1226,7 +1229,7 @@ namespace RoMulti
                 await Task.Run(() =>
                 {
                     foreach (int pid in lockedPids)
-                        _engine.UnlockInstance(pid, true, includeMutex);
+                        _engine.UnlockInstance(pid, includeMutex);
                 });
                 if (_closed) return;
                 Log("OK", "Unlocked running account(s) before launching '" + bm.Name + "'.");
@@ -1902,22 +1905,15 @@ namespace RoMulti
                 }
 
                 stagedExe = null;
-                int currentPid = Process.GetCurrentProcess().Id;
-                Process.Start(new ProcessStartInfo
+                if (!RestartSelf(null, asAdmin: false))
                 {
-                    FileName = currentExe,
-                    Arguments = "--wait-pid " + currentPid + " --cleanup-old",
-                    UseShellExecute = false
-                });
-                _isExiting = true;
-                Close();
+                    AppUpdater.RollbackSwap(currentExe, oldExe);
+                    Log("ERR", "Could not start the updated RoMulti executable; rolled back to previous version.");
+                    MessageBox.Show(this, "Could not start the updated RoMulti executable. Your previous version has been restored.", "Update Rolled Back", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
             }
             catch (Exception ex)
             {
-                if (!string.IsNullOrEmpty(stagedExe))
-                {
-                    try { if (System.IO.File.Exists(stagedExe)) System.IO.File.Delete(stagedExe); } catch { }
-                }
                 if (!_closed)
                 {
                     Log("ERR", "App update failed: " + ex.Message);
@@ -1933,6 +1929,8 @@ namespace RoMulti
             }
             finally
             {
+                if (!string.IsNullOrEmpty(stagedExe))
+                    ExtensionInstaller.TryDeleteFile(stagedExe);
                 _appUpdateBusy = false;
                 if (!_closed)
                 {
@@ -2032,9 +2030,6 @@ namespace RoMulti
                 var scanned = await Task.Run(() => _engine.ScanRobloxInstances(
                     labels,
                     roles,
-                    includeMutex,
-                    scanHandleDetails: false,
-                    restrictHandleScanPids: null,
                     queryAudioMute: queryAudio));
                 if (_closed) return;
 
@@ -2663,7 +2658,7 @@ namespace RoMulti
             {
                 if (_closed || _autoUnlockToggle.IsChecked != true) break;
                 int pid = inst.ProcessId;
-                UnlockResult result = await Task.Run(() => _engine.UnlockInstance(pid, true, includeMutex));
+                UnlockResult result = await Task.Run(() => _engine.UnlockInstance(pid, includeMutex));
                 if (_closed) return changed;
                 if (result.ClosedCount > 0)
                 {
@@ -3044,7 +3039,7 @@ namespace RoMulti
             int totalClosed = 0;
             foreach (var inst in targets)
             {
-                var res = await Task.Run(() => _engine.UnlockInstance(inst.ProcessId, true, includeMutex));
+                var res = await Task.Run(() => _engine.UnlockInstance(inst.ProcessId, includeMutex));
                 if (res.ClosedCount > 0)
                 {
                     totalClosed += res.ClosedCount;
@@ -3070,7 +3065,7 @@ namespace RoMulti
             }
 
             bool includeMutex = _includeMutexToggle.IsChecked == true;
-            var res = await Task.Run(() => _engine.UnlockInstance(selected.ProcessId, true, includeMutex));
+            var res = await Task.Run(() => _engine.UnlockInstance(selected.ProcessId, includeMutex));
             if (res.ClosedCount > 0)
                 Log("OK", string.Format("Unlocked {0}.", selected.Label));
             else if (!string.IsNullOrEmpty(res.ErrorMessage))
@@ -3319,7 +3314,7 @@ namespace RoMulti
             await RefreshAsync(allowAutoActions: false);
         }
 
-        private void LaunchNewRoblox(bool forceLowSpec = false)
+        private async Task LaunchNewRobloxAsync(bool forceLowSpec = false)
         {
             if (_latestScan.Any(x => x.State == SingletonState.Locked))
             {
@@ -3333,8 +3328,13 @@ namespace RoMulti
                 if (r == MessageBoxResult.Yes)
                 {
                     bool includeMutex = _includeMutexToggle.IsChecked == true;
-                    foreach (var inst in _latestScan.Where(x => x.State == SingletonState.Locked).ToList())
-                        _engine.UnlockInstance(inst.ProcessId, true, includeMutex);
+                    var lockedPids = _latestScan.Where(x => x.State == SingletonState.Locked).Select(x => x.ProcessId).ToList();
+                    await Task.Run(() =>
+                    {
+                        foreach (int pidToUnlock in lockedPids)
+                            _engine.UnlockInstance(pidToUnlock, includeMutex);
+                    });
+                    if (_closed) return;
                     Log("OK", "Unlocked running account(s) before launch.");
                 }
             }
@@ -3550,7 +3550,8 @@ namespace RoMulti
             IDisposable focusLease;
             if (!_extensionFocusLock.TryAcquire("anti-afk", "Manual Anti-AFK pulse", out focusLease))
             {
-                Log("WARN", "Another extension is currently using window focus. Try again in a moment.");
+                string owner = _extensionFocusLock.CurrentOwner ?? "another extension";
+                Log("WARN", "Focus lock is currently held by '" + owner + "'. Try again in a moment.");
                 return;
             }
 
@@ -3603,25 +3604,37 @@ namespace RoMulti
             Close();
         }
 
-        private void RestartAsAdmin()
+        private bool RestartSelf(string extraArgs, bool asAdmin)
         {
             try
             {
                 string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                string args = "--wait-pid " + Process.GetCurrentProcess().Id;
+                if (!string.IsNullOrWhiteSpace(extraArgs))
+                    args += " " + extraArgs.Trim();
+
                 var psi = new ProcessStartInfo
                 {
                     FileName = exePath,
-                    UseShellExecute = true,
-                    Verb = "runas"
+                    Arguments = args,
+                    UseShellExecute = asAdmin
                 };
+                if (asAdmin) psi.Verb = "runas";
                 Process.Start(psi);
                 _isExiting = true;
                 Close();
+                return true;
             }
             catch (Exception ex)
             {
-                Log("WARN", "Admin elevation cancelled: " + ex.Message);
+                Log("WARN", (asAdmin ? "Admin elevation cancelled: " : "Could not restart RoMulti: ") + ex.Message);
+                return false;
             }
+        }
+
+        private void RestartAsAdmin()
+        {
+            RestartSelf(null, asAdmin: true);
         }
 
         private string PromptRenameDialog(string currentLabel)
@@ -3676,7 +3689,7 @@ namespace RoMulti
             menu.Items.Add(_trayAntiAfkItem);
 
             menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("Launch AFK (Graphics 1 · 30 FPS)", null, (s, e) => Dispatcher.Invoke(() => LaunchNewRoblox(forceLowSpec: true)));
+            menu.Items.Add("Launch AFK (Graphics 1 · 30 FPS)", null, (s, e) => Dispatcher.Invoke(() => AwaitUi(LaunchNewRobloxAsync(forceLowSpec: true))));
             menu.Items.Add("Unlock All Now", null, (s, e) => Dispatcher.Invoke(() => AwaitUi(UnlockAllAsync())));
             menu.Items.Add("Trim AFK RAM Now", null, (s, e) => Dispatcher.Invoke(() => AwaitUi(OptimizeRamNowAsync())));
             menu.Items.Add("Tile Roblox Windows", null, (s, e) => Dispatcher.Invoke(() => TileAllWindows(TileLayout.AutoGrid)));
@@ -3761,7 +3774,9 @@ namespace RoMulti
             }
 
             _closed = true;
+            try { _shutdownCts.Cancel(); } catch { }
             if (_extensionManager != null) _extensionManager.Dispose();
+            try { _shutdownCts.Dispose(); } catch { }
             UnregisterGlobalHotkeys();
             PersistInstanceSession();
             string restoreError = RobloxGraphicsSettings.RestorePendingPreset(closing: true);

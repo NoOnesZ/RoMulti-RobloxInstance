@@ -79,9 +79,6 @@ namespace RoMulti
         public List<RobloxInstanceInfo> ScanRobloxInstances(
             IDictionary<int, string> customLabels,
             IDictionary<int, InstanceRole> roleMap,
-            bool includeMutexInLockState,
-            bool scanHandleDetails,
-            ISet<int> restrictHandleScanPids = null,
             bool queryAudioMute = true)
         {
             var result = new List<RobloxInstanceInfo>();
@@ -192,9 +189,6 @@ namespace RoMulti
                     info.IsAudioMuted = mutedPids.Contains(info.ProcessId);
             }
 
-            if (scanHandleDetails)
-                PopulateHandleDetails(ordered, restrictHandleScanPids, includeMutexInLockState);
-
             return ordered;
         }
 
@@ -214,7 +208,7 @@ namespace RoMulti
             if (pidSet.Count == 0) return;
 
             Dictionary<ulong, bool> accessDeniedMap;
-            var handlesByPid = QueryHandlesForPids(pidSet, out accessDeniedMap, filterToRobloxKeywords: true);
+            var handlesByPid = QueryHandlesForPids(pidSet, out accessDeniedMap);
 
             foreach (var info in instances)
             {
@@ -249,10 +243,9 @@ namespace RoMulti
             }
         }
 
-        public UnlockResult UnlockInstance(int pid, bool closeSingletonEvent = true, bool closeSingletonMutex = true)
+        public UnlockResult UnlockInstance(int pid, bool closeSingletonMutex = true)
         {
             var res = new UnlockResult();
-            if (!closeSingletonEvent && !closeSingletonMutex) return res;
 
             IntPtr hProc = NativeMethods.OpenProcess(
                 NativeMethods.PROCESS_DUP_HANDLE | NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
@@ -272,7 +265,7 @@ namespace RoMulti
             {
                 var pids = new HashSet<ulong> { (ulong)pid };
                 Dictionary<ulong, bool> deniedMap;
-                var handlesMap = QueryHandlesForPids(pids, out deniedMap, filterToRobloxKeywords: true);
+                var handlesMap = QueryHandlesForPids(pids, out deniedMap);
 
                 List<RobloxHandleInfo> handles;
                 if (!handlesMap.TryGetValue((ulong)pid, out handles) || handles.Count == 0)
@@ -283,7 +276,7 @@ namespace RoMulti
                 foreach (var h in handles)
                 {
                     bool matches = !string.IsNullOrEmpty(h.FullObjectName) && (
-                        (closeSingletonEvent && h.FullObjectName.IndexOf(SingletonEventToken, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                        h.FullObjectName.IndexOf(SingletonEventToken, StringComparison.OrdinalIgnoreCase) >= 0 ||
                         (closeSingletonMutex && h.FullObjectName.IndexOf(SingletonMutexToken, StringComparison.OrdinalIgnoreCase) >= 0));
                     if (!matches) continue;
 
@@ -386,8 +379,7 @@ namespace RoMulti
 
         private Dictionary<ulong, List<RobloxHandleInfo>> QueryHandlesForPids(
             HashSet<ulong> targetPids,
-            out Dictionary<ulong, bool> accessDeniedMap,
-            bool filterToRobloxKeywords)
+            out Dictionary<ulong, bool> accessDeniedMap)
         {
             var result = new Dictionary<ulong, List<RobloxHandleInfo>>();
             accessDeniedMap = new Dictionary<ulong, bool>();
@@ -510,16 +502,11 @@ namespace RoMulti
 
                             bool isEvent = fullName.IndexOf(SingletonEventToken, StringComparison.OrdinalIgnoreCase) >= 0;
                             bool isMutex = fullName.IndexOf(SingletonMutexToken, StringComparison.OrdinalIgnoreCase) >= 0;
-
-                            if (filterToRobloxKeywords)
-                            {
-                                bool isRobloxRelated = isEvent || isMutex ||
-                                    fullName.IndexOf("roblox", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    fullName.IndexOf("singleton", StringComparison.OrdinalIgnoreCase) >= 0;
-
-                                if (!isRobloxRelated)
-                                    continue;
-                            }
+                            bool isRobloxRelated = isEvent || isMutex ||
+                                fullName.IndexOf("roblox", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                fullName.IndexOf("singleton", StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (!isRobloxRelated)
+                                continue;
 
                             string shortName = fullName;
                             int lastSlash = fullName.LastIndexOf('\\');
@@ -581,9 +568,10 @@ namespace RoMulti
         {
             int retLen;
             uint status = NativeMethods.NtQueryObject(handle, infoClass, buf, len, out retLen);
-            if (status == NativeMethods.STATUS_INFO_LENGTH_MISMATCH && retLen > 0)
+            if ((status == NativeMethods.STATUS_INFO_LENGTH_MISMATCH || status == 0x80000005u) && retLen > 0)
             {
                 Marshal.FreeHGlobal(buf);
+                buf = IntPtr.Zero;
                 len = retLen + 256;
                 buf = Marshal.AllocHGlobal(len);
                 status = NativeMethods.NtQueryObject(handle, infoClass, buf, len, out retLen);

@@ -16,41 +16,55 @@ namespace RoMulti
         public InstanceAntiAfkMode AntiAfkModeOverride;
     }
 
-    internal static class InstanceSessionStore
+    internal static class AppRegistry
     {
         private const string RegistryPath = @"Software\RoMulti";
-        private const string ValueName = "ActiveInstanceSession";
-        private const long StartTimeToleranceTicks = 20000000L; // 2 seconds
 
-        public static Dictionary<int, SavedInstanceSession> Load()
+        public static object ReadValue(string name)
         {
             try
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
-                {
-                    if (key == null) return new Dictionary<int, SavedInstanceSession>();
-                    return Deserialize(key.GetValue(ValueName) as string);
-                }
+                    return key == null ? null : key.GetValue(name);
             }
-            catch (IOException) { return new Dictionary<int, SavedInstanceSession>(); }
-            catch (UnauthorizedAccessException) { return new Dictionary<int, SavedInstanceSession>(); }
-            catch (SecurityException) { return new Dictionary<int, SavedInstanceSession>(); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (SecurityException) { return null; }
         }
 
-        public static bool Save(IEnumerable<SavedInstanceSession> entries)
+        public static string ReadString(string name)
+        {
+            return ReadValue(name) as string;
+        }
+
+        public static bool WriteValue(string name, object value, RegistryValueKind kind)
         {
             try
             {
-                string payload = Serialize(entries);
                 using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
-                {
-                    key.SetValue(ValueName, payload, RegistryValueKind.String);
-                }
+                    key.SetValue(name, value, kind);
                 return true;
             }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
             catch (SecurityException) { return false; }
+        }
+    }
+
+    internal static class InstanceSessionStore
+    {
+        private const string ValueName = "ActiveInstanceSession";
+        private const long StartTimeToleranceTicks = 20000000L; // 2 seconds
+
+        public static Dictionary<int, SavedInstanceSession> Load()
+        {
+            string raw = AppRegistry.ReadString(ValueName);
+            return raw == null ? new Dictionary<int, SavedInstanceSession>() : Deserialize(raw);
+        }
+
+        public static bool Save(IEnumerable<SavedInstanceSession> entries)
+        {
+            return AppRegistry.WriteValue(ValueName, Serialize(entries), RegistryValueKind.String);
         }
 
         public static bool MatchesProcess(SavedInstanceSession saved, int pid, DateTime startTime)

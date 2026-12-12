@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Security;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -16,7 +14,6 @@ namespace RoMulti
 
     internal static class GameBookmarkStore
     {
-        private const string RegistryPath = @"Software\RoMulti";
         private const string ValueName = "GameBookmarks";
         private static readonly Regex GamesUrlRegex = new Regex(@"roblox\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?games/(\d+)", RegexOptions.IgnoreCase);
         private static readonly Regex LinkCodeRegex = new Regex(@"(?:privateServerLinkCode|linkCode)=([A-Za-z0-9_\-]+)", RegexOptions.IgnoreCase);
@@ -24,33 +21,13 @@ namespace RoMulti
 
         public static List<GameBookmark> Load()
         {
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
-                {
-                    if (key == null) return new List<GameBookmark>();
-                    return Deserialize(key.GetValue(ValueName) as string);
-                }
-            }
-            catch (IOException) { return new List<GameBookmark>(); }
-            catch (UnauthorizedAccessException) { return new List<GameBookmark>(); }
-            catch (SecurityException) { return new List<GameBookmark>(); }
+            string raw = AppRegistry.ReadString(ValueName);
+            return raw == null ? new List<GameBookmark>() : Deserialize(raw);
         }
 
         public static bool Save(IEnumerable<GameBookmark> bookmarks)
         {
-            try
-            {
-                string payload = Serialize(bookmarks);
-                using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
-                {
-                    key.SetValue(ValueName, payload, RegistryValueKind.String);
-                }
-                return true;
-            }
-            catch (IOException) { return false; }
-            catch (UnauthorizedAccessException) { return false; }
-            catch (SecurityException) { return false; }
+            return AppRegistry.WriteValue(ValueName, Serialize(bookmarks), RegistryValueKind.String);
         }
 
         public static bool TryBuildLaunchUri(string rawInput, out string launchUri, out string placeId)

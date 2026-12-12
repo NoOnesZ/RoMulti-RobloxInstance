@@ -471,7 +471,7 @@ namespace RoMulti
             _stageEmptyLaunchBtn.Click += (s, e) =>
             {
                 e.Handled = true;
-                LaunchNewRoblox();
+                AwaitUi(LaunchNewRobloxAsync());
             };
             _stageEmptyOverlay.Children.Add(_stageEmptyLaunchBtn);
 

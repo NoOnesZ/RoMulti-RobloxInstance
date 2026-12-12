@@ -9,8 +9,7 @@ namespace RoMulti
     public sealed class ExtensionFocusLock
     {
         private int _held;
-        private string _ownerId;
-        private string _reason;
+        private volatile string _ownerId;
 
         public bool IsLocked
         {
@@ -18,7 +17,6 @@ namespace RoMulti
         }
 
         public string CurrentOwner { get { return _ownerId; } }
-        public string CurrentReason { get { return _reason; } }
 
         public bool TryAcquire(string ownerId, string reason, out IDisposable lease)
         {
@@ -26,7 +24,6 @@ namespace RoMulti
             if (Interlocked.CompareExchange(ref _held, 1, 0) != 0)
                 return false;
             _ownerId = ownerId ?? "unknown";
-            _reason = reason ?? "";
             lease = new FocusLease(this);
             return true;
         }
@@ -34,7 +31,6 @@ namespace RoMulti
         private void Release()
         {
             _ownerId = null;
-            _reason = null;
             Volatile.Write(ref _held, 0);
         }
 
@@ -67,6 +63,7 @@ namespace RoMulti
         private readonly Func<int, bool> _focusInstance;
         private readonly Action<string, string> _log;
         private readonly Action<string, string, bool> _notify;
+        private readonly CancellationToken _shutdownToken;
 
         public ExtensionHostContext(
             string extensionId,
@@ -78,7 +75,8 @@ namespace RoMulti
             Func<string> getSharedWebhook,
             Func<int, bool> focusInstance,
             Action<string, string> log,
-            Action<string, string, bool> notify)
+            Action<string, string, bool> notify,
+            CancellationToken shutdownToken = default(CancellationToken))
         {
             _extensionId = extensionId ?? "extension";
             _extensionName = string.IsNullOrWhiteSpace(extensionName) ? _extensionId : extensionName;
@@ -90,6 +88,7 @@ namespace RoMulti
             _focusInstance = focusInstance ?? (pid => false);
             _log = log ?? ((l, m) => { });
             _notify = notify ?? ((t, m, w) => { });
+            _shutdownToken = shutdownToken;
         }
 
         public int ApiVersion { get { return ExtensionApi.CurrentApiVersion; } }
@@ -114,7 +113,7 @@ namespace RoMulti
 
         public bool TryBorrowInstanceFocus(int processId, string reason, int minIdleMs, Func<Func<bool>, bool> onFocused)
         {
-            if (processId <= 0 || onFocused == null) return false;
+            if (processId <= 0 || onFocused == null || _shutdownToken.IsCancellationRequested) return false;
             var instances = GetInstances();
             var target = instances.FirstOrDefault(x => x != null && x.ProcessId == processId);
             if (target == null || target.IsDocked || target.IsDisconnected || target.WindowHandle == IntPtr.Zero)
@@ -126,7 +125,13 @@ namespace RoMulti
 
             try
             {
-                return AntiAfkKeeper.BorrowWindowFocus(target.WindowHandle, target.ProcessId, minIdleMs, onFocused);
+                return AntiAfkKeeper.BorrowWindowFocus(
+                    target.WindowHandle,
+                    target.ProcessId,
+                    minIdleMs,
+                    onFocused,
+                    _shutdownToken,
+                    ex => Log("WARN", "Focus borrow callback error: " + ex.Message));
             }
             finally
             {

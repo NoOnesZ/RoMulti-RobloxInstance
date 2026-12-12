@@ -83,10 +83,26 @@ namespace RoMulti
                 "Extensions");
         }
 
+        internal static bool IsValidExtensionId(string id)
+        {
+            return !string.IsNullOrWhiteSpace(id) && ValidIdRegex.IsMatch(id);
+        }
+
+        internal static bool IsValidEntryAssemblyName(string asmName)
+        {
+            if (string.IsNullOrWhiteSpace(asmName)) return false;
+            string asm = asmName.Trim();
+            return !Path.IsPathRooted(asm) &&
+                asm.IndexOf("..", StringComparison.Ordinal) < 0 &&
+                asm.IndexOf('/') < 0 &&
+                asm.IndexOf('\\') < 0 &&
+                asm.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static string ValidateManifest(ExtensionManifest manifest)
         {
             if (manifest == null) return "Manifest is missing or unreadable.";
-            if (string.IsNullOrWhiteSpace(manifest.Id) || !ValidIdRegex.IsMatch(manifest.Id))
+            if (!IsValidExtensionId(manifest.Id))
                 return "Invalid extension id. Must be 2-48 lowercase letters, digits, or hyphens.";
             if (string.IsNullOrWhiteSpace(manifest.Name))
                 return "Manifest is missing 'name'.";
@@ -100,12 +116,7 @@ namespace RoMulti
             if (string.IsNullOrWhiteSpace(manifest.EntryType))
                 return "Manifest is missing 'entryType'.";
 
-            string asm = manifest.EntryAssembly.Trim();
-            if (Path.IsPathRooted(asm) ||
-                asm.IndexOf("..", StringComparison.Ordinal) >= 0 ||
-                asm.IndexOf('/') >= 0 ||
-                asm.IndexOf('\\') >= 0 ||
-                !asm.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            if (!IsValidEntryAssemblyName(manifest.EntryAssembly))
             {
                 return "Invalid 'entryAssembly': must be a single relative .dll filename.";
             }
@@ -125,6 +136,7 @@ namespace RoMulti
         {
             if (uri == null || !uri.IsAbsoluteUri) return false;
             if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo)) return false;
             string host = uri.Host ?? "";
             foreach (string allowed in AllowedHosts)
             {
@@ -132,6 +144,14 @@ namespace RoMulti
                     return true;
             }
             return false;
+        }
+
+        private static bool IsValidSlug(string value)
+        {
+            return !string.IsNullOrEmpty(value) &&
+                value != "." &&
+                value != ".." &&
+                ValidSlugRegex.IsMatch(value);
         }
 
         public static bool TryParseGitHubTarget(string input, out GitHubTarget target, out string error)
@@ -148,7 +168,7 @@ namespace RoMulti
             if (trimmed.IndexOf("://", StringComparison.Ordinal) < 0)
             {
                 string[] parts = trimmed.Trim('/').Split('/');
-                if (parts.Length == 2 && ValidSlugRegex.IsMatch(parts[0]) && ValidSlugRegex.IsMatch(parts[1]))
+                if (parts.Length == 2 && IsValidSlug(parts[0]) && IsValidSlug(parts[1]))
                 {
                     target = new GitHubTarget { Owner = parts[0], Repo = StripGitSuffix(parts[1]) };
                     return true;
@@ -168,6 +188,11 @@ namespace RoMulti
                 error = "Only HTTPS GitHub URLs are supported.";
                 return false;
             }
+            if (!uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
+            {
+                error = "GitHub URLs must not specify custom ports or credentials.";
+                return false;
+            }
             if (!string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase))
             {
                 error = "Only github.com repository or release links are supported.";
@@ -175,7 +200,7 @@ namespace RoMulti
             }
 
             string[] segs = uri.AbsolutePath.Trim('/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-            if (segs.Length < 2 || !ValidSlugRegex.IsMatch(segs[0]) || !ValidSlugRegex.IsMatch(segs[1]))
+            if (segs.Length < 2 || !IsValidSlug(segs[0]) || !IsValidSlug(segs[1]))
             {
                 error = "GitHub URL must include owner and repository name.";
                 return false;
@@ -184,30 +209,41 @@ namespace RoMulti
             string owner = segs[0];
             string repo = StripGitSuffix(segs[1]);
 
-            if (segs.Length >= 5 &&
+            if (segs.Length >= 4 &&
                 string.Equals(segs[2], "releases", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(segs[3], "download", StringComparison.OrdinalIgnoreCase) &&
-                segs[segs.Length - 1].EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                string.Equals(segs[3], "download", StringComparison.OrdinalIgnoreCase))
             {
+                if (segs.Length < 6 || !segs[segs.Length - 1].EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "GitHub release download URL must include both a release tag and a .zip filename.";
+                    return false;
+                }
+                string tag = string.Join("/", segs.Skip(4).Take(segs.Length - 5).Select(Uri.UnescapeDataString));
                 target = new GitHubTarget
                 {
                     Owner = owner,
                     Repo = repo,
-                    Tag = Uri.UnescapeDataString(segs[4]),
+                    Tag = tag,
                     DirectZipUrl = uri.AbsoluteUri
                 };
                 return true;
             }
 
-            if (segs.Length >= 5 &&
+            if (segs.Length >= 4 &&
                 string.Equals(segs[2], "releases", StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(segs[3], "tag", StringComparison.OrdinalIgnoreCase))
             {
+                if (segs.Length < 5)
+                {
+                    error = "GitHub release tag URL is missing a tag name.";
+                    return false;
+                }
+                string tag = string.Join("/", segs.Skip(4).Select(Uri.UnescapeDataString));
                 target = new GitHubTarget
                 {
                     Owner = owner,
                     Repo = repo,
-                    Tag = Uri.UnescapeDataString(segs[4])
+                    Tag = tag
                 };
                 return true;
             }
@@ -230,8 +266,16 @@ namespace RoMulti
             if (string.IsNullOrWhiteSpace(releaseJson))
                 return "Empty GitHub release response.";
 
-            var ser = new JavaScriptSerializer();
-            var root = ser.DeserializeObject(releaseJson) as Dictionary<string, object>;
+            Dictionary<string, object> root;
+            try
+            {
+                var ser = new JavaScriptSerializer();
+                root = ser.DeserializeObject(releaseJson) as Dictionary<string, object>;
+            }
+            catch (Exception ex)
+            {
+                return "Invalid GitHub release JSON: " + ex.Message;
+            }
             if (root == null) return "Invalid GitHub release JSON.";
 
             object tagObj;
@@ -465,7 +509,7 @@ namespace RoMulti
             };
         }
 
-        private static string ReadJsonString(Dictionary<string, object> map, string key)
+        internal static string ReadJsonString(Dictionary<string, object> map, string key)
         {
             foreach (var kv in map)
             {
@@ -473,6 +517,16 @@ namespace RoMulti
                     return kv.Value.ToString().Trim();
             }
             return null;
+        }
+
+        internal static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                    File.Delete(path);
+            }
+            catch { }
         }
 
         private static int ReadJsonInt(Dictionary<string, object> map, string key)
@@ -510,21 +564,32 @@ namespace RoMulti
                 if (assetErr != null) throw new InvalidOperationException(assetErr);
             }
 
+            return await StageFromAllowedZipUrlAsync(downloadUrl, target.CanonicalRepoUrl, ct).ConfigureAwait(false);
+        }
+
+        public static async Task<StagedExtensionPackage> StageFromAllowedZipUrlAsync(string downloadUrl, string repoUrl, CancellationToken ct)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out uri) || !IsAllowedDownloadUri(uri))
+                throw new InvalidOperationException("Download URL is not on an allowed HTTPS GitHub host.");
+
+            EnsureTls12();
             string tempZip = Path.Combine(Path.GetTempPath(), "RoMulti-ExtDl-" + Guid.NewGuid().ToString("N") + ".zip");
             try
             {
-                await DownloadFileWithAllowlistedRedirectsAsync(downloadUrl, tempZip, ct).ConfigureAwait(false);
+                await DownloadFileWithAllowlistedRedirectsAsync(uri.AbsoluteUri, tempZip, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
                 string stageErr;
-                var staged = StageZipFile(tempZip, target.CanonicalRepoUrl ?? downloadUrl, target.CanonicalRepoUrl ?? downloadUrl, out stageErr);
+                string label = !string.IsNullOrWhiteSpace(repoUrl) ? repoUrl : uri.AbsoluteUri;
+                var staged = StageZipFile(tempZip, label, label, out stageErr);
                 if (staged == null) throw new InvalidOperationException(stageErr ?? "Failed to stage downloaded package.");
-                if (string.IsNullOrWhiteSpace(staged.Manifest.RepoUrl) && !string.IsNullOrEmpty(target.CanonicalRepoUrl))
-                    staged.Manifest.RepoUrl = target.CanonicalRepoUrl;
+                if (string.IsNullOrWhiteSpace(staged.Manifest.RepoUrl) && !string.IsNullOrWhiteSpace(repoUrl))
+                    staged.Manifest.RepoUrl = repoUrl;
                 return staged;
             }
             finally
             {
-                try { if (File.Exists(tempZip)) File.Delete(tempZip); }
-                catch { }
+                TryDeleteFile(tempZip);
             }
         }
 
@@ -623,25 +688,40 @@ namespace RoMulti
 
         internal static async Task DownloadFileWithAllowlistedRedirectsAsync(string url, string destinationPath, CancellationToken ct)
         {
-            using (var client = CreateGitHubClient())
-            using (var resp = await SendWithAllowlistedRedirectsAsync(client, url, ct).ConfigureAwait(false))
+            using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                if (!resp.IsSuccessStatusCode)
-                    throw new InvalidOperationException("GitHub download failed with HTTP " + (int)resp.StatusCode + ".");
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(60));
+                CancellationToken linked = timeoutCts.Token;
 
-                long downloaded = 0;
-                byte[] buffer = new byte[81920];
-                using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                using (var dst = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var client = CreateGitHubClient())
+                using (var resp = await SendWithAllowlistedRedirectsAsync(client, url, linked).ConfigureAwait(false))
                 {
-                    int read;
-                    while ((read = await src.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false)) > 0)
+                    if (!resp.IsSuccessStatusCode)
+                        throw new InvalidOperationException("GitHub download failed with HTTP " + (int)resp.StatusCode + ".");
+
+                    long? expectedLen = resp.Content.Headers.ContentLength;
+                    if (expectedLen.HasValue && expectedLen.Value > MaxUncompressedBytes)
+                        throw new InvalidOperationException("Download exceeds 25 MB limit.");
+
+                    long downloaded = 0;
+                    byte[] buffer = new byte[81920];
+                    using (linked.Register(() => { try { resp.Dispose(); } catch { } }))
+                    using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    using (var dst = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
-                        downloaded += read;
-                        if (downloaded > MaxUncompressedBytes)
-                            throw new InvalidOperationException("Downloaded archive exceeds 25 MB limit.");
-                        dst.Write(buffer, 0, read);
+                        int read;
+                        while ((read = await src.ReadAsync(buffer, 0, buffer.Length, linked).ConfigureAwait(false)) > 0)
+                        {
+                            downloaded += read;
+                            if (downloaded > MaxUncompressedBytes)
+                                throw new InvalidOperationException("Downloaded archive exceeds 25 MB limit.");
+                            dst.Write(buffer, 0, read);
+                        }
                     }
+
+                    linked.ThrowIfCancellationRequested();
+                    if (expectedLen.HasValue && downloaded != expectedLen.Value)
+                        throw new IOException(string.Format("Download incomplete ({0} of {1} bytes received).", downloaded, expectedLen.Value));
                 }
             }
         }
@@ -676,11 +756,11 @@ namespace RoMulti
 
                 Directory.CreateDirectory(extDir);
                 Directory.CreateDirectory(dataDir);
-                CopyDirectoryRecursive(staged.ContentDir, tempNewApp);
 
                 bool movedOld = false;
                 try
                 {
+                    CopyDirectoryRecursive(staged.ContentDir, tempNewApp);
                     if (Directory.Exists(appDir))
                     {
                         Directory.Move(appDir, backupApp);
