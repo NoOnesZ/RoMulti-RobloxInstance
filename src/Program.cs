@@ -6,7 +6,7 @@ namespace RoMulti
 {
     internal static class Program
     {
-        internal const string Version = "1.4.0";
+        internal const string Version = "1.4.1";
         private const string AppMutexName = "RoMulti_SingleInstance_AppGuard";
 
         [STAThread]

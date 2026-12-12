@@ -33,39 +33,55 @@ namespace RoMulti
         private readonly RobloxHandleEngine _engine = new RobloxHandleEngine();
         private readonly SemaphoreSlim _updateGate = new SemaphoreSlim(1);
 
-        private readonly Dictionary<int, string> _customLabels = new Dictionary<int, string>();
-        private readonly Dictionary<int, InstanceRole> _instanceRoles = new Dictionary<int, InstanceRole>();
-        private readonly Dictionary<int, InstanceAntiAfkMode> _antiAfkOverrides = new Dictionary<int, InstanceAntiAfkMode>();
-        private readonly Dictionary<int, long> _instanceStartTicks = new Dictionary<int, long>();
+        private sealed class InstanceRuntimeState
+        {
+            public string CustomLabel;
+            public InstanceRole? Role;
+            public InstanceAntiAfkMode AntiAfkOverride;
+            public long StartTimeUtcTicks;
+            public bool AppliedAfkProfile;
+            public bool CheckedMainCpuJob;
+            public DateTime? BoostedStartTime;
+            public bool AttemptedBoost;
+            public bool IsolatedMain;
+            public bool ManualAudioOverride;
+            public AfkApplyResult ProfileResult;
+            public DateTime? ProfileRetryAfter;
+            public bool IntentionalClose;
+            public string LastKnownLabel;
+            public CachedHandleSnapshot CachedHandles;
+            public bool? CachedAudioMuted;
+        }
+
+        private readonly Dictionary<int, InstanceRuntimeState> _instanceStates = new Dictionary<int, InstanceRuntimeState>();
         private readonly Dictionary<int, SavedInstanceSession> _restoredSession = InstanceSessionStore.Load();
-        private readonly HashSet<int> _appliedAfkPids = new HashSet<int>();
-        private readonly HashSet<int> _checkedMainCpuJobs = new HashSet<int>();
         private readonly Dictionary<int, DateTime> _pendingAfkLaunches = new Dictionary<int, DateTime>();
-        private readonly Dictionary<int, DateTime> _boostedPriorities = new Dictionary<int, DateTime>();
-        private readonly HashSet<int> _attemptedBoosts = new HashSet<int>();
-        private readonly HashSet<int> _isolatedMainPids = new HashSet<int>();
-        private readonly HashSet<int> _manualAudioOverridePids = new HashSet<int>();
-        private readonly Dictionary<int, AfkApplyResult> _profileResults = new Dictionary<int, AfkApplyResult>();
-        private readonly Dictionary<int, DateTime> _profileRetryAfter = new Dictionary<int, DateTime>();
         private ToggleButton _performanceModeToggle;
         private ToggleButton _disconnectAlertsToggle;
         private ToggleButton _globalHotkeysToggle;
         private string _mainLowEndPreset = ReadStringSetting("MainLowEndPreset", "Off");
         private string _discordWebhookUrl = ReadStringSetting("DiscordWebhookUrl", "");
         private readonly List<GameBookmark> _gameBookmarks = GameBookmarkStore.Load();
-        private readonly HashSet<int> _intentionalClosedPids = new HashSet<int>();
-        private readonly Dictionary<int, string> _lastKnownInstances = new Dictionary<int, string>();
         private readonly HashSet<int> _registeredHotkeyIds = new HashSet<int>();
-        private int _pendingBookmarkAfkCount;
-        private DateTime _pendingBookmarkAfkUntilUtc = DateTime.MinValue;
+        private readonly Dictionary<int, SavedInstanceSession> _pendingBookmarkRoles =
+            new Dictionary<int, SavedInstanceSession>();
         private Popup _gamesPopup;
         private StackPanel _gamesListPanel;
         private const int HotkeyFocusBaseId = 9001; // 9001..9004 = Ctrl+Alt+1..4
         private const int HotkeyAntiAfkToggleId = 9005; // Ctrl+Alt+P
         private const int HotkeyMuteToggleId = 9006; // Ctrl+Alt+M
-        private readonly Dictionary<int, CachedHandleSnapshot> _cachedHandles = new Dictionary<int, CachedHandleSnapshot>();
-        private readonly Dictionary<int, bool> _cachedAudioMuted = new Dictionary<int, bool>();
         private readonly ObservableCollection<RobloxInstanceInfo> _instances = new ObservableCollection<RobloxInstanceInfo>();
+
+        private InstanceRuntimeState GetOrCreateState(int pid)
+        {
+            InstanceRuntimeState st;
+            if (!_instanceStates.TryGetValue(pid, out st))
+            {
+                st = new InstanceRuntimeState();
+                _instanceStates[pid] = st;
+            }
+            return st;
+        }
         private readonly ObservableCollection<RobloxHandleInfo> _selectedHandles = new ObservableCollection<RobloxHandleInfo>();
         private readonly ObservableCollection<ActivityEntry> _activityEntries = new ObservableCollection<ActivityEntry>();
 
@@ -497,60 +513,44 @@ namespace RoMulti
             };
             right.Children.Add(_autoUnlockToggle);
 
-            _unlockAllBtn = CreateActionButton("Unlock All", BgElevated, TextPrimary, BorderSubtle);
+            _unlockAllBtn = CreateButton("Unlock All", BgElevated, TextPrimary, BorderSubtle, primary: true);
             _unlockAllBtn.Padding = new Thickness(10, 5, 10, 5);
             _unlockAllBtn.Margin = new Thickness(0, 0, 6, 0);
             _unlockAllBtn.ToolTip = "Release Roblox singleton lock so you can launch another account";
             _unlockAllBtn.Click += (s, e) => AwaitUi(UnlockAllAsync());
             right.Children.Add(_unlockAllBtn);
 
-            var launchBtn = CreateActionButton("+ Launch", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue);
+            var launchBtn = CreateButton("+ Launch", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue, primary: true);
             launchBtn.Padding = new Thickness(11, 5, 11, 5);
             launchBtn.Margin = new Thickness(0, 0, 6, 0);
             launchBtn.ToolTip = "Launch a new Roblox instance";
             launchBtn.Click += (s, e) => LaunchNewRoblox(forceLowSpec: false);
             right.Children.Add(launchBtn);
 
-            var gamesBtn = CreateCompactButton("Games ▾", BgElevated, TextPrimary, BorderSubtle);
+            var gamesBtn = CreateButton("Games ▾", BgElevated, TextPrimary, BorderSubtle);
             gamesBtn.Padding = new Thickness(8, 5, 8, 5);
             gamesBtn.Margin = new Thickness(0, 0, 6, 0);
             gamesBtn.ToolTip = "Saved Roblox games & Private Server links for 1-click launch";
             _gamesPopup = BuildGamesPopup(gamesBtn);
-            gamesBtn.Click += (s, e) =>
-            {
-                if (_antiAfkPopup != null) _antiAfkPopup.IsOpen = false;
-                if (_settingsPopup != null) _settingsPopup.IsOpen = false;
-                RebuildGamesBookmarkList();
-                _gamesPopup.IsOpen = !_gamesPopup.IsOpen;
-            };
+            gamesBtn.Click += (s, e) => { RebuildGamesBookmarkList(); TogglePopup(_gamesPopup); };
             right.Children.Add(gamesBtn);
             right.Children.Add(_gamesPopup);
 
-            _antiAfkMenuBtn = CreateCompactButton("Anti-AFK ▾", BgElevated, TextPrimary, BorderSubtle);
+            _antiAfkMenuBtn = CreateButton("Anti-AFK ▾", BgElevated, TextPrimary, BorderSubtle);
             _antiAfkMenuBtn.Padding = new Thickness(9, 5, 9, 5);
             _antiAfkMenuBtn.Margin = new Thickness(0, 0, 6, 0);
             _antiAfkMenuBtn.ToolTip = "Configure Anti-AFK mode (Click Only or Movement Pattern) and interval";
             _antiAfkPopup = BuildAntiAfkPopup(_antiAfkMenuBtn);
-            _antiAfkMenuBtn.Click += (s, e) =>
-            {
-                if (_settingsPopup != null) _settingsPopup.IsOpen = false;
-                if (_gamesPopup != null) _gamesPopup.IsOpen = false;
-                _antiAfkPopup.IsOpen = !_antiAfkPopup.IsOpen;
-            };
+            _antiAfkMenuBtn.Click += (s, e) => TogglePopup(_antiAfkPopup);
             right.Children.Add(_antiAfkMenuBtn);
             right.Children.Add(_antiAfkPopup);
 
-            var settingsBtn = CreateCompactButton("Settings ▾", BgElevated, TextPrimary, BorderSubtle);
+            var settingsBtn = CreateButton("Settings ▾", BgElevated, TextPrimary, BorderSubtle);
             settingsBtn.Padding = new Thickness(9, 5, 9, 5);
             settingsBtn.Margin = new Thickness(0, 0, 6, 0);
             settingsBtn.ToolTip = "AFK window size, Performance Mode, CPU cap, hotkeys, alerts, and window layouts";
             _settingsPopup = BuildSettingsPopup(settingsBtn);
-            settingsBtn.Click += (s, e) =>
-            {
-                if (_antiAfkPopup != null) _antiAfkPopup.IsOpen = false;
-                if (_gamesPopup != null) _gamesPopup.IsOpen = false;
-                _settingsPopup.IsOpen = !_settingsPopup.IsOpen;
-            };
+            settingsBtn.Click += (s, e) => TogglePopup(_settingsPopup);
             right.Children.Add(settingsBtn);
             right.Children.Add(_settingsPopup);
 
@@ -561,6 +561,16 @@ namespace RoMulti
 
             bar.Child = grid;
             return bar;
+        }
+
+        private void TogglePopup(Popup target)
+        {
+            Popup[] popups = { _gamesPopup, _antiAfkPopup, _settingsPopup };
+            foreach (var p in popups)
+            {
+                if (p != null && p != target) p.IsOpen = false;
+            }
+            if (target != null) target.IsOpen = !target.IsOpen;
         }
 
         private Popup BuildAntiAfkPopup(UIElement target)
@@ -620,51 +630,24 @@ namespace RoMulti
                 Margin = new Thickness(2, 0, 2, 5)
             });
 
-            var modePill = new Border
-            {
-                Background = BgCanvas,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(3)
-            };
-            var modeGrid = new Grid();
-            modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            var clickOpt = CreateSegmentOption("Click Only", "AntiAfkModeGroup", _antiAfkMode == AntiAfkMode.ClickOnly);
-            clickOpt.MinWidth = 0;
-            clickOpt.MinHeight = 27;
-            clickOpt.FontSize = 12;
-            clickOpt.Padding = new Thickness(6, 3, 6, 3);
-            clickOpt.Checked += (s, e) =>
-            {
-                if (_antiAfkMode == AntiAfkMode.ClickOnly) return;
-                _antiAfkMode = AntiAfkMode.ClickOnly;
-                SaveStringSetting("AntiAfkMode", "ClickOnly");
-                UpdateAntiAfkVisuals();
-                Log("INFO", "Anti-AFK mode set to Click Only.");
-            };
-            Grid.SetColumn(clickOpt, 0);
-            modeGrid.Children.Add(clickOpt);
-
-            var moveOpt = CreateSegmentOption("Movement Pattern", "AntiAfkModeGroup", _antiAfkMode == AntiAfkMode.MovementPattern);
-            moveOpt.MinWidth = 0;
-            moveOpt.MinHeight = 27;
-            moveOpt.FontSize = 12;
-            moveOpt.Padding = new Thickness(6, 3, 6, 3);
-            moveOpt.Margin = new Thickness(3, 0, 0, 0);
-            moveOpt.Checked += (s, e) =>
-            {
-                if (_antiAfkMode == AntiAfkMode.MovementPattern) return;
-                _antiAfkMode = AntiAfkMode.MovementPattern;
-                SaveStringSetting("AntiAfkMode", "MovementPattern");
-                UpdateAntiAfkVisuals();
-                Log("INFO", "Anti-AFK mode set to Movement Pattern.");
-            };
-            Grid.SetColumn(moveOpt, 1);
-            modeGrid.Children.Add(moveOpt);
-            modePill.Child = modeGrid;
+            var modePill = BuildSegmentedPicker(
+                "AntiAfkModeGroup",
+                _antiAfkMode,
+                new[] { AntiAfkMode.ClickOnly, AntiAfkMode.MovementPattern },
+                new[] { "Click Only", "Movement Pattern" },
+                null,
+                selected =>
+                {
+                    if (_antiAfkMode == selected) return;
+                    _antiAfkMode = selected;
+                    SaveStringSetting("AntiAfkMode", selected == AntiAfkMode.ClickOnly ? "ClickOnly" : "MovementPattern");
+                    UpdateAntiAfkVisuals();
+                    Log("INFO", "Anti-AFK mode set to " + (selected == AntiAfkMode.ClickOnly ? "Click Only." : "Movement Pattern."));
+                },
+                minHeight: 27,
+                fontSize: 12,
+                itemPadding: new Thickness(6, 3, 6, 3));
+            modePill.Padding = new Thickness(3);
             stack.Children.Add(modePill);
 
             _antiAfkModeDescText = new TextBlock
@@ -685,30 +668,14 @@ namespace RoMulti
                 Margin = new Thickness(2, 0, 2, 5)
             });
 
-            var intPill = new Border
-            {
-                Background = BgCanvas,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(3),
-                Margin = new Thickness(0, 0, 0, 10)
-            };
-            var intGrid = new Grid();
-            int[] intervals = new[] { 5, 8, 12, 15 };
-            for (int i = 0; i < intervals.Length; i++)
-                intGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            for (int i = 0; i < intervals.Length; i++)
-            {
-                int mins = intervals[i];
-                var btn = CreateSegmentOption(mins + "m", "AntiAfkIntervalGroup", _antiAfkIntervalMinutes == mins);
-                btn.MinWidth = 0;
-                btn.MinHeight = 25;
-                btn.FontSize = 12;
-                btn.Padding = new Thickness(4, 2, 4, 2);
-                btn.Margin = i > 0 ? new Thickness(3, 0, 0, 0) : new Thickness(0);
-                btn.Checked += (s, e) =>
+            int[] intervals = { 5, 8, 12, 15 };
+            var intPill = BuildSegmentedPicker(
+                "AntiAfkIntervalGroup",
+                _antiAfkIntervalMinutes,
+                intervals,
+                intervals.Select(m => m + "m").ToArray(),
+                null,
+                mins =>
                 {
                     if (_antiAfkIntervalMinutes == mins) return;
                     _antiAfkIntervalMinutes = mins;
@@ -716,11 +683,12 @@ namespace RoMulti
                     if (_antiAfkEnabledToggle != null && _antiAfkEnabledToggle.IsChecked == true)
                         ScheduleNextAntiAfkPulses();
                     UpdateAntiAfkVisuals();
-                };
-                Grid.SetColumn(btn, i);
-                intGrid.Children.Add(btn);
-            }
-            intPill.Child = intGrid;
+                },
+                minHeight: 25,
+                fontSize: 12,
+                itemPadding: new Thickness(4, 2, 4, 2));
+            intPill.Padding = new Thickness(3);
+            intPill.Margin = new Thickness(0, 0, 0, 10);
             stack.Children.Add(intPill);
 
             _antiAfkMainToggle = CreateModernSwitch(
@@ -736,7 +704,7 @@ namespace RoMulti
             _antiAfkMainToggle.Unchecked += (s, e) => SaveBoolSetting("AntiAfkIncludeMain", false);
             stack.Children.Add(_antiAfkMainToggle);
 
-            var pulseNowBtn = CreateActionButton("Test Pulse Now", AccentBlueBg, AccentBlue, AccentBlue);
+            var pulseNowBtn = CreateButton("Test Pulse Now", AccentBlueBg, AccentBlue, AccentBlue, primary: true);
             pulseNowBtn.ToolTip = "Run one immediate Anti-AFK pulse on open AFK Saver windows (restores focus & cursor)";
             pulseNowBtn.Click += (s, e) =>
             {
@@ -887,7 +855,7 @@ namespace RoMulti
                 "Notify when a Roblox account crashes or disconnects (reads Roblox logs read-only)");
             _disconnectAlertsToggle.Checked += (s, e) => { SaveBoolSetting("DisconnectAlertsEnabled", true); Log("INFO", "Crash & Disconnect alerts enabled."); };
             _disconnectAlertsToggle.Unchecked += (s, e) => { SaveBoolSetting("DisconnectAlertsEnabled", false); Log("INFO", "Crash & Disconnect alerts disabled."); };
-            var webhookBtn = CreateCompactButton(
+            var webhookBtn = CreateButton(
                 string.IsNullOrWhiteSpace(_discordWebhookUrl) ? "Webhook" : "Webhook ✓",
                 string.IsNullOrWhiteSpace(_discordWebhookUrl) ? BgElevated : StatusGreenBg,
                 string.IsNullOrWhiteSpace(_discordWebhookUrl) ? TextSecondary : StatusGreen,
@@ -919,7 +887,7 @@ namespace RoMulti
 
             stack.Children.Add(CreateDivider(9, 9));
 
-            var launchAfkBtn = CreateCompactButton("+ Launch AFK (Graphics 1 · 30 FPS)", TealBg, TealAccent, TealAccent);
+            var launchAfkBtn = CreateButton("+ Launch AFK (Graphics 1 · 30 FPS)", TealBg, TealAccent, TealAccent);
             launchAfkBtn.FontWeight = FontWeights.SemiBold;
             launchAfkBtn.Margin = new Thickness(0, 0, 0, 8);
             launchAfkBtn.ToolTip = "Launch a new Roblox instance with Graphics 1 & 30 FPS cap without changing your Main settings";
@@ -930,24 +898,24 @@ namespace RoMulti
             };
             stack.Children.Add(launchAfkBtn);
 
-            var tileGridBtn = CreateCompactButton("Tile Grid", BgElevated, TextPrimary, BorderSubtle);
+            var tileGridBtn = CreateButton("Tile Grid", BgElevated, TextPrimary, BorderSubtle);
             tileGridBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; TileAllWindows(TileLayout.AutoGrid); };
-            var tileSideBtn = CreateCompactButton("Side-by-Side", BgElevated, TextPrimary, BorderSubtle);
+            var tileSideBtn = CreateButton("Side-by-Side", BgElevated, TextPrimary, BorderSubtle);
             tileSideBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; TileAllWindows(TileLayout.SideBySide); };
             stack.Children.Add(MakeEqualPairGrid(tileGridBtn, tileSideBtn, 8, new Thickness(0)));
 
-            var stripBtn = CreateCompactButton("Main + AFK Strip", BgElevated, TextPrimary, BorderSubtle);
+            var stripBtn = CreateButton("Main + AFK Strip", BgElevated, TextPrimary, BorderSubtle);
             stripBtn.ToolTip = "Place Main large on the left (74%) and stack AFK accounts neatly on the right strip";
             stripBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; TileAllWindows(TileLayout.MainAndAfkStrip); };
-            var mon2Btn = CreateCompactButton("AFK → 2nd Monitor", BgElevated, TextPrimary, BorderSubtle);
+            var mon2Btn = CreateButton("AFK → 2nd Monitor", BgElevated, TextPrimary, BorderSubtle);
             mon2Btn.ToolTip = "Move all AFK Saver windows neatly onto your secondary monitor";
             mon2Btn.Click += (s, e) => { _settingsPopup.IsOpen = false; TileAllWindows(TileLayout.AfkToSecondMonitor); };
             stack.Children.Add(MakeEqualPairGrid(stripBtn, mon2Btn, 8, new Thickness(0, 6, 0, 0)));
 
-            var trayBtn = CreateCompactButton("Minimize to Tray", BgElevated, TextPrimary, BorderSubtle);
+            var trayBtn = CreateButton("Minimize to Tray", BgElevated, TextPrimary, BorderSubtle);
             trayBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; HideToTray(); };
             bool isAdmin = RobloxHandleEngine.IsRunningAsAdmin();
-            var adminBtn = CreateCompactButton(
+            var adminBtn = CreateButton(
                 isAdmin ? "Running as Admin" : "Run as Admin",
                 isAdmin ? StatusGreenBg : BgElevated,
                 isAdmin ? StatusGreen : TextPrimary,
@@ -970,7 +938,7 @@ namespace RoMulti
         {
             var stack = new StackPanel { Width = 326 };
 
-            var addBtn = CreateCompactButton("+ Add", AccentBlueBg, AccentBlue, AccentBlue);
+            var addBtn = CreateButton("+ Add", AccentBlueBg, AccentBlue, AccentBlue);
             addBtn.Padding = new Thickness(9, 2, 9, 2);
             addBtn.FontSize = 11.5;
             addBtn.Click += (s, e) =>
@@ -1048,14 +1016,14 @@ namespace RoMulti
                 });
 
                 var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                var mainBtn = CreateCompactButton("Main", AccentBlueBg, AccentBlue, AccentBlue);
+                var mainBtn = CreateButton("Main", AccentBlueBg, AccentBlue, AccentBlue);
                 mainBtn.Padding = new Thickness(7, 2, 7, 2);
                 mainBtn.FontSize = 11;
                 mainBtn.Margin = new Thickness(0, 0, 4, 0);
                 mainBtn.Click += (s, e) => { _gamesPopup.IsOpen = false; AwaitUi(LaunchGameBookmarkAsync(bm, forceLowSpec: false)); };
                 actions.Children.Add(mainBtn);
 
-                var afkBtn = CreateCompactButton("AFK", TealBg, TealAccent, TealAccent);
+                var afkBtn = CreateButton("AFK", TealBg, TealAccent, TealAccent);
                 afkBtn.Padding = new Thickness(7, 2, 7, 2);
                 afkBtn.FontSize = 11;
                 afkBtn.Margin = new Thickness(0, 0, 4, 0);
@@ -1063,7 +1031,7 @@ namespace RoMulti
                 afkBtn.Click += (s, e) => { _gamesPopup.IsOpen = false; AwaitUi(LaunchGameBookmarkAsync(bm, forceLowSpec: true)); };
                 actions.Children.Add(afkBtn);
 
-                var delBtn = CreateCompactButton("✕", StatusRedBg, StatusRed, StatusRed);
+                var delBtn = CreateButton("✕", StatusRedBg, StatusRed, StatusRed);
                 delBtn.Padding = new Thickness(6, 2, 6, 2);
                 delBtn.FontSize = 10.5;
                 delBtn.Click += (s, e) =>
@@ -1090,90 +1058,45 @@ namespace RoMulti
 
         private void PromptAddBookmarkDialog()
         {
-            var dlg = new Window
-            {
-                Title = "Add Game / Private Server Bookmark",
-                Width = 440,
-                SizeToContent = SizeToContent.Height,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Owner = this,
-                ResizeMode = ResizeMode.NoResize,
-                Background = BgSurface,
-                Foreground = TextPrimary,
-                FontFamily = AppFont,
-                FontSize = 13
-            };
-            dlg.SourceInitialized += (s, e) => NativeMethods.SetTitleBarTheme(new WindowInteropHelper(dlg).Handle, _darkTheme);
-
-            var stack = new StackPanel { Margin = new Thickness(18) };
-            stack.Children.Add(new TextBlock { Text = "Bookmark Name", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = TextPrimary, Margin = new Thickness(0, 0, 0, 4) });
+            var body = new StackPanel();
+            body.Children.Add(new TextBlock { Text = "Bookmark Name", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = TextPrimary, Margin = new Thickness(0, 0, 0, 4) });
             var nameBox = CreateThemedTextBox("");
-            stack.Children.Add(nameBox);
+            body.Children.Add(nameBox);
 
-            stack.Children.Add(new TextBlock { Text = "Roblox Game URL, Private Server Link, or Place ID", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = TextPrimary, Margin = new Thickness(0, 10, 0, 4) });
+            body.Children.Add(new TextBlock { Text = "Roblox Game URL, Private Server Link, or Place ID", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = TextPrimary, Margin = new Thickness(0, 10, 0, 4) });
             var urlBox = CreateThemedTextBox("");
-            stack.Children.Add(urlBox);
+            body.Children.Add(urlBox);
 
             var errText = new TextBlock { FontSize = 11, Foreground = StatusRed, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0), Visibility = Visibility.Collapsed };
-            stack.Children.Add(errText);
+            body.Children.Add(errText);
 
-            var btnBar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
-            var cancelBtn = CreateCompactButton("Cancel", BgElevated, TextSecondary, BorderSubtle);
-            cancelBtn.IsCancel = true;
-            cancelBtn.Margin = new Thickness(0, 0, 8, 0);
-            cancelBtn.Click += (s, e) => dlg.Close();
-            btnBar.Children.Add(cancelBtn);
-
-            var saveBtn = CreateCompactButton("Save Bookmark", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue);
-            saveBtn.IsDefault = true;
-            saveBtn.Click += (s, e) =>
+            ShowModalInputDialog("Add Game / Private Server Bookmark", 440, body, "Save Bookmark", () => nameBox.Focus(), () =>
             {
                 string uri, pidText;
                 if (string.IsNullOrWhiteSpace(nameBox.Text))
                 {
                     errText.Text = "Enter a short name for this bookmark.";
                     errText.Visibility = Visibility.Visible;
-                    return;
+                    return false;
                 }
                 if (!GameBookmarkStore.TryBuildLaunchUri(urlBox.Text, out uri, out pidText))
                 {
                     errText.Text = "Paste a valid Roblox game URL, Private Server share link, roblox:// link, or numeric Place ID.";
                     errText.Visibility = Visibility.Visible;
-                    return;
+                    return false;
                 }
                 _gameBookmarks.Add(new GameBookmark { Name = nameBox.Text.Trim(), RawTarget = urlBox.Text.Trim() });
                 GameBookmarkStore.Save(_gameBookmarks);
                 RebuildGamesBookmarkList();
                 Log("OK", "Saved game bookmark '" + nameBox.Text.Trim() + "'.");
-                dlg.Close();
-            };
-            btnBar.Children.Add(saveBtn);
-
-            stack.Children.Add(btnBar);
-            dlg.Content = stack;
-            dlg.Loaded += (s, e) => nameBox.Focus();
-            dlg.ShowDialog();
+                return true;
+            });
         }
 
         private void PromptDiscordWebhookDialog(Button webhookBtn)
         {
-            var dlg = new Window
-            {
-                Title = "Discord Webhook (Optional)",
-                Width = 440,
-                SizeToContent = SizeToContent.Height,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Owner = this,
-                ResizeMode = ResizeMode.NoResize,
-                Background = BgSurface,
-                Foreground = TextPrimary,
-                FontFamily = AppFont,
-                FontSize = 13
-            };
-            dlg.SourceInitialized += (s, e) => NativeMethods.SetTitleBarTheme(new WindowInteropHelper(dlg).Handle, _darkTheme);
-
-            var stack = new StackPanel { Margin = new Thickness(18) };
-            stack.Children.Add(new TextBlock
+            var body = new StackPanel();
+            body.Children.Add(new TextBlock
             {
                 Text = "Paste a Discord Webhook URL to receive Crash & Disconnect alerts (leave empty to disable).",
                 FontSize = 12,
@@ -1182,44 +1105,85 @@ namespace RoMulti
                 Margin = new Thickness(0, 0, 0, 8)
             });
             var tb = CreateThemedTextBox(_discordWebhookUrl);
-            stack.Children.Add(tb);
+            body.Children.Add(tb);
 
             var errText = new TextBlock { FontSize = 11, Foreground = StatusRed, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0), Visibility = Visibility.Collapsed };
-            stack.Children.Add(errText);
+            body.Children.Add(errText);
 
-            var btnBar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-            var cancelBtn = CreateCompactButton("Cancel", BgElevated, TextSecondary, BorderSubtle);
-            cancelBtn.IsCancel = true;
-            cancelBtn.Margin = new Thickness(0, 0, 8, 0);
-            cancelBtn.Click += (s, e) => dlg.Close();
-            btnBar.Children.Add(cancelBtn);
-
-            var saveBtn = CreateCompactButton("Save", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue);
-            saveBtn.IsDefault = true;
-            saveBtn.Click += (s, e) =>
+            ShowModalInputDialog("Discord Webhook (Optional)", 440, body, "Save", () => { tb.Focus(); tb.SelectAll(); }, () =>
             {
                 string val = (tb.Text ?? "").Trim();
                 if (!string.IsNullOrWhiteSpace(val) && !RobloxLogWatcher.IsValidDiscordWebhookUrl(val))
                 {
                     errText.Text = "Enter a valid HTTPS Discord Webhook URL (https://discord.com/api/webhooks/...) or leave empty to disable.";
                     errText.Visibility = Visibility.Visible;
-                    return;
+                    return false;
                 }
                 _discordWebhookUrl = val;
                 SaveStringSetting("DiscordWebhookUrl", val);
                 bool hasHook = !string.IsNullOrWhiteSpace(val);
-                webhookBtn.Content = hasHook ? "Webhook ✓" : "Webhook";
-                webhookBtn.Background = hasHook ? StatusGreenBg : BgElevated;
-                webhookBtn.Foreground = hasHook ? StatusGreen : TextSecondary;
-                webhookBtn.BorderBrush = hasHook ? StatusGreen : BorderSubtle;
+                SetButtonStyle(webhookBtn,
+                    hasHook ? "Webhook ✓" : "Webhook",
+                    hasHook ? StatusGreenBg : BgElevated,
+                    hasHook ? StatusGreen : TextSecondary,
+                    hasHook ? StatusGreen : BorderSubtle);
                 Log("INFO", hasHook ? "Discord Webhook saved for Crash/Disconnect alerts." : "Discord Webhook cleared.");
-                dlg.Close();
-            };
-            btnBar.Children.Add(saveBtn);
-            stack.Children.Add(btnBar);
-            dlg.Content = stack;
-            dlg.Loaded += (s, e) => { tb.Focus(); tb.SelectAll(); };
-            dlg.ShowDialog();
+                return true;
+            });
+        }
+
+        private bool PrepareLaunchGraphics(bool applyLowSpec, bool logMainPresetApplied)
+        {
+            if (_performanceModeToggle != null && _performanceModeToggle.IsChecked == true)
+                AfkOptimizer.EnsureHighPerformanceGpuPreference(RobloxHandleEngine.FindLatestRobloxPlayerExe());
+
+            if (applyLowSpec)
+            {
+                string swapNote;
+                bool swapped = RobloxGraphicsSettings.BeginTemporaryLowSpecLaunch(30, out swapNote);
+                if (!swapped && !string.IsNullOrEmpty(swapNote)) Log("WARN", swapNote);
+                return swapped;
+            }
+
+            if (!string.Equals(_mainLowEndPreset, "Off", StringComparison.OrdinalIgnoreCase))
+            {
+                int gfx = _mainLowEndPreset == "G1_45" ? 1 : _mainLowEndPreset == "G3_60" ? 3 : 2;
+                int fps = _mainLowEndPreset == "G1_45" ? 45 : 60;
+                string presetNote;
+                if (RobloxGraphicsSettings.ApplyMainSmoothSettings(gfx, fps, out presetNote))
+                {
+                    if (logMainPresetApplied)
+                        Log("OK", string.Format("Applied Low-End Main preset (Graphics {0}, {1} FPS, ReducedMotion).", gfx, fps));
+                }
+                else if (!string.IsNullOrEmpty(presetNote))
+                {
+                    Log("WARN", presetNote);
+                }
+            }
+            return false;
+        }
+
+        private void CompleteLaunchGraphics(bool ok, bool swappedXml, string okLowSpecMsg, string okNormalMsg, string errMsg)
+        {
+            if (swappedXml)
+            {
+                if (ok)
+                {
+                    RobloxGraphicsSettings.ScheduleRestoreAfterLaunch(6000, error =>
+                        Dispatcher.BeginInvoke(new Action(() => { if (!_closed) Log("WARN", error); })));
+                    Log("OK", okLowSpecMsg);
+                }
+                else
+                {
+                    string err = RobloxGraphicsSettings.EndTemporaryLowSpecLaunch();
+                    if (err != null) Log("WARN", err);
+                    Log("ERR", errMsg);
+                }
+            }
+            else
+            {
+                Log(ok ? "OK" : "ERR", ok ? okNormalMsg : errMsg);
+            }
         }
 
         private async Task LaunchGameBookmarkAsync(GameBookmark bm, bool forceLowSpec)
@@ -1244,55 +1208,48 @@ namespace RoMulti
                 Log("OK", "Unlocked running account(s) before launching '" + bm.Name + "'.");
             }
 
-            bool swappedXml = false;
-            if (forceLowSpec)
+            if (!uri.StartsWith("roblox://", StringComparison.OrdinalIgnoreCase))
             {
-                string swapNote;
-                swappedXml = RobloxGraphicsSettings.BeginTemporaryLowSpecLaunch(30, out swapNote);
-                if (!swappedXml && !string.IsNullOrEmpty(swapNote)) Log("WARN", swapNote);
-            }
-            else if (!string.Equals(_mainLowEndPreset, "Off", StringComparison.OrdinalIgnoreCase))
-            {
-                int gfx = _mainLowEndPreset == "G1_45" ? 1 : _mainLowEndPreset == "G3_60" ? 3 : 2;
-                int fps = _mainLowEndPreset == "G1_45" ? 45 : 60;
-                string presetNote;
-                if (!RobloxGraphicsSettings.ApplyMainSmoothSettings(gfx, fps, out presetNote) && !string.IsNullOrEmpty(presetNote))
-                    Log("WARN", presetNote);
+                if (_performanceModeToggle != null && _performanceModeToggle.IsChecked == true)
+                    AfkOptimizer.EnsureHighPerformanceGpuPreference(RobloxHandleEngine.FindLatestRobloxPlayerExe());
+
+                string browserMessage;
+                int browserPid;
+                DateTime browserStart;
+                bool opened = RobloxHandleEngine.LaunchRobloxUri(uri, out browserMessage, out browserPid, out browserStart);
+                Log(opened ? "INFO" : "ERR", opened
+                    ? "Bookmark opened in the browser. Set the role after Roblox joins."
+                    : browserMessage);
+                if (opened && !_closed) AwaitUi(RefreshAsync(allowAutoActions: false));
+                return;
             }
 
-            if (_performanceModeToggle != null && _performanceModeToggle.IsChecked == true)
-            {
-                string activeExe = RobloxHandleEngine.FindLatestRobloxPlayerExe();
-                AfkOptimizer.EnsureHighPerformanceGpuPreference(activeExe);
-            }
+            bool swappedXml = PrepareLaunchGraphics(forceLowSpec, logMainPresetApplied: false);
 
             string msg;
-            bool ok = RobloxHandleEngine.LaunchRobloxUri(uri, out msg);
-            if (ok && forceLowSpec)
+            int launchedPid;
+            DateTime startedAt;
+            bool ok = RobloxHandleEngine.LaunchRobloxUri(uri, out msg, out launchedPid, out startedAt);
+            if (ok && launchedPid != 0)
             {
-                _pendingBookmarkAfkCount++;
-                _pendingBookmarkAfkUntilUtc = DateTime.UtcNow.AddSeconds(25);
+                _pendingBookmarkRoles[launchedPid] = new SavedInstanceSession
+                {
+                    ProcessId = launchedPid,
+                    StartTimeUtcTicks = startedAt.Ticks,
+                    Role = forceLowSpec ? InstanceRole.AfkSaver : InstanceRole.Main
+                };
+            }
+            else if (ok)
+            {
+                Log("WARN", "Windows did not identify the launched Roblox client. Set the bookmark role manually if needed.");
             }
 
-            if (swappedXml)
-            {
-                if (ok)
-                {
-                    RobloxGraphicsSettings.ScheduleRestoreAfterLaunch(6000, error =>
-                        Dispatcher.BeginInvoke(new Action(() => { if (!_closed) Log("WARN", error); })));
-                    Log("OK", "Launched '" + bm.Name + "' in AFK Low-Spec mode (Graphics 1 / 30 FPS).");
-                }
-                else
-                {
-                    string err = RobloxGraphicsSettings.EndTemporaryLowSpecLaunch();
-                    if (err != null) Log("WARN", err);
-                    Log("ERR", msg);
-                }
-            }
-            else
-            {
-                Log(ok ? "OK" : "ERR", ok ? ("Launched '" + bm.Name + "'.") : msg);
-            }
+            CompleteLaunchGraphics(
+                ok,
+                swappedXml,
+                "Launched '" + bm.Name + "' in AFK Low-Spec mode (Graphics 1 / 30 FPS).",
+                "Launched '" + bm.Name + "'.",
+                msg);
 
             if (ok && !_closed) AwaitUi(RefreshAsync(allowAutoActions: false));
         }
@@ -1308,16 +1265,6 @@ namespace RoMulti
                 Margin = new Thickness(0, 0, 0, 4)
             });
 
-            var pill = new Border
-            {
-                Background = BgCanvas,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(2)
-            };
-
-            var grid = new Grid();
             string[] keys = { "Off", "G1_45", "G2_60", "G3_60" };
             string[] labels = { "Off", "G1 · 45", "G2 · 60", "G3 · 60" };
             string[] tips =
@@ -1327,33 +1274,24 @@ namespace RoMulti
                 "Low graphics (Level 2) + stable 60 FPS cap + ReducedMotion (recommended for low-end laptops)",
                 "Balanced low graphics (Level 3) + 60 FPS cap + ReducedMotion"
             };
-            for (int i = 0; i < keys.Length; i++)
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            for (int i = 0; i < keys.Length; i++)
-            {
-                string key = keys[i];
-                string lbl = labels[i];
-                var btn = CreateSegmentOption(lbl, "MainLowEndPresetGroup", string.Equals(_mainLowEndPreset, key, StringComparison.OrdinalIgnoreCase));
-                btn.MinWidth = 0;
-                btn.MinHeight = 24;
-                btn.FontSize = 11;
-                btn.Padding = new Thickness(3, 2, 3, 2);
-                btn.Margin = i > 0 ? new Thickness(2, 0, 0, 0) : new Thickness(0);
-                btn.ToolTip = tips[i];
-                btn.Checked += (s, e) =>
+            string currentKey = keys.FirstOrDefault(k => string.Equals(k, _mainLowEndPreset, StringComparison.OrdinalIgnoreCase)) ?? "Off";
+            outer.Children.Add(BuildSegmentedPicker(
+                "MainLowEndPresetGroup",
+                currentKey,
+                keys,
+                labels,
+                tips,
+                key =>
                 {
                     if (string.Equals(_mainLowEndPreset, key, StringComparison.OrdinalIgnoreCase)) return;
                     _mainLowEndPreset = key;
                     SaveStringSetting("MainLowEndPreset", key);
-                    Log("INFO", "Low-End Main launch preset set to " + lbl + ".");
-                };
-                Grid.SetColumn(btn, i);
-                grid.Children.Add(btn);
-            }
-
-            pill.Child = grid;
-            outer.Children.Add(pill);
+                    int idx = Array.IndexOf(keys, key);
+                    Log("INFO", "Low-End Main launch preset set to " + (idx >= 0 ? labels[idx] : key) + ".");
+                },
+                minHeight: 24,
+                fontSize: 11,
+                itemPadding: new Thickness(3, 2, 3, 2)));
             return outer;
         }
 
@@ -1425,37 +1363,37 @@ namespace RoMulti
 
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            var unlockSelBtn = CreateCompactButton("Unlock", StatusGreenBg, StatusGreen, StatusGreen);
+            var unlockSelBtn = CreateButton("Unlock", StatusGreenBg, StatusGreen, StatusGreen);
             unlockSelBtn.Margin = new Thickness(0, 0, 6, 0);
             unlockSelBtn.Click += (s, e) => AwaitUi(UnlockSelectedAsync());
             btnRow.Children.Add(unlockSelBtn);
 
-            _toggleAfkBtn = CreateCompactButton("Set AFK Saver", TealBg, TealAccent, TealAccent);
+            _toggleAfkBtn = CreateButton("Set AFK Saver", TealBg, TealAccent, TealAccent);
             _toggleAfkBtn.Margin = new Thickness(0, 0, 6, 0);
             _toggleAfkBtn.Click += (s, e) => AwaitUi(ToggleSelectedRoleAsync());
             btnRow.Children.Add(_toggleAfkBtn);
 
-            var trimNowBtn = CreateCompactButton("Trim RAM", BgElevated, TealAccent, BorderSubtle);
+            var trimNowBtn = CreateButton("Trim RAM", BgElevated, TealAccent, BorderSubtle);
             trimNowBtn.Margin = new Thickness(0, 0, 6, 0);
-            trimNowBtn.Click += (s, e) => AwaitUi(OptimizeRamNowAsync(isManual: true));
+            trimNowBtn.Click += (s, e) => AwaitUi(OptimizeRamNowAsync());
             btnRow.Children.Add(trimNowBtn);
 
-            var focusBtn = CreateCompactButton("Focus", BgElevated, TextPrimary, BorderSubtle);
+            var focusBtn = CreateButton("Focus", BgElevated, TextPrimary, BorderSubtle);
             focusBtn.Margin = new Thickness(0, 0, 6, 0);
             focusBtn.Click += (s, e) => FocusSelected();
             btnRow.Children.Add(focusBtn);
 
-            var renameBtn = CreateCompactButton("Rename", BgElevated, TextPrimary, BorderSubtle);
+            var renameBtn = CreateButton("Rename", BgElevated, TextPrimary, BorderSubtle);
             renameBtn.Margin = new Thickness(0, 0, 6, 0);
             renameBtn.Click += (s, e) => RenameSelected();
             btnRow.Children.Add(renameBtn);
 
-            var killBtn = CreateCompactButton("Close App", StatusRedBg, StatusRed, StatusRed);
+            var killBtn = CreateButton("Close App", StatusRedBg, StatusRed, StatusRed);
             killBtn.Margin = new Thickness(0, 0, 6, 0);
             killBtn.Click += (s, e) => AwaitUi(KillSelectedAsync());
             btnRow.Children.Add(killBtn);
 
-            var killAllBtn = CreateCompactButton("Close All", BgElevated, StatusRed, BorderSubtle);
+            var killAllBtn = CreateButton("Close All", BgElevated, StatusRed, BorderSubtle);
             killAllBtn.Click += (s, e) => AwaitUi(KillAllAsync());
             btnRow.Children.Add(killAllBtn);
 
@@ -1481,7 +1419,8 @@ namespace RoMulti
                 v => GetSingletonBrush(v, true), v => GetSingletonBrush(v, false), bordered: true));
             gv.Columns.Add(CreateTextColumn("Memory", "MemoryDisplay", 86, bold: true, mono: false));
             gv.Columns.Add(CreateTextColumn("CPU", "CpuDisplay", 62, bold: false, mono: true));
-            gv.Columns.Add(CreateAudioColumn("Audio", 64));
+            gv.Columns.Add(CreateTextColumn("Audio", "AudioDisplay", 64, bold: true, mono: false,
+                foregroundKey: "IsAudioMuted", foregroundSelect: value => Equals(value, true) ? TextSecondary : StatusGreen, fontSize: 11.5));
             gv.Columns.Add(CreateTextColumn("Window", "WindowDisplay", 230, bold: false, mono: false));
             gv.Columns.Add(CreateTextColumn("Profile", "ProfileDisplay", 108, bold: false, mono: false));
             gv.Columns.Add(CreateTextColumn("Anti-AFK", "AntiAfkDisplay", 105, bold: false, mono: false));
@@ -1500,7 +1439,7 @@ namespace RoMulti
                 TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            _retryProfileBtn = CreateCompactButton("Retry profile", BgElevated, TextPrimary, BorderSubtle);
+            _retryProfileBtn = CreateButton("Retry profile", BgElevated, TextPrimary, BorderSubtle);
             _retryProfileBtn.IsEnabled = false;
             _retryProfileBtn.Margin = new Thickness(12, 0, 0, 0);
             _retryProfileBtn.Click += (s, e) => AwaitUi(RetrySelectedProfileAsync());
@@ -1558,12 +1497,12 @@ namespace RoMulti
 
             var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            var closeHandleBtn = CreateCompactButton("Close Selected Lock", StatusAmberBg, StatusAmber, StatusAmber);
+            var closeHandleBtn = CreateButton("Close Selected Lock", StatusAmberBg, StatusAmber, StatusAmber);
             closeHandleBtn.Margin = new Thickness(0, 0, 6, 0);
             closeHandleBtn.Click += (s, e) => AwaitUi(CloseSelectedHandleAsync());
             rightBtns.Children.Add(closeHandleBtn);
 
-            var refreshBtn = CreateCompactButton("Refresh", BgElevated, TextPrimary, BorderSubtle);
+            var refreshBtn = CreateButton("Refresh", BgElevated, TextPrimary, BorderSubtle);
             refreshBtn.Click += (s, e) => AwaitUi(RefreshAsync(allowAutoActions: false, forceHandleScan: true));
             rightBtns.Children.Add(refreshBtn);
 
@@ -1606,7 +1545,7 @@ namespace RoMulti
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            var closeBtn = CreateCompactButton("Close", BgElevated, TextSecondary, BorderSubtle);
+            var closeBtn = CreateButton("Close", BgElevated, TextSecondary, BorderSubtle);
             closeBtn.Padding = new Thickness(9, 2, 9, 2);
             closeBtn.FontSize = 11.5;
             closeBtn.Click += (s, e) => ToggleActivityDrawer();
@@ -1775,15 +1714,15 @@ namespace RoMulti
 
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            var optRamBtn = CreateCompactButton("Optimize RAM", BgElevated, TealAccent, BorderSubtle);
+            var optRamBtn = CreateButton("Optimize RAM", BgElevated, TealAccent, BorderSubtle);
             optRamBtn.Padding = new Thickness(10, 2, 10, 2);
             optRamBtn.Margin = new Thickness(0, 0, 6, 0);
             optRamBtn.FontSize = 11.5;
             optRamBtn.ToolTip = "Trim working set RAM of AFK Saver Roblox accounts and RoMulti immediately";
-            optRamBtn.Click += (s, e) => AwaitUi(OptimizeRamNowAsync(isManual: true));
+            optRamBtn.Click += (s, e) => AwaitUi(OptimizeRamNowAsync());
             right.Children.Add(optRamBtn);
 
-            _activityToggleBtn = CreateCompactButton("Activity", BgElevated, TextSecondary, BorderSubtle);
+            _activityToggleBtn = CreateButton("Activity", BgElevated, TextSecondary, BorderSubtle);
             _activityToggleBtn.Padding = new Thickness(10, 2, 10, 2);
             _activityToggleBtn.FontSize = 11.5;
             _activityToggleBtn.ToolTip = "Show or hide recent app events";
@@ -1798,9 +1737,10 @@ namespace RoMulti
         {
             _activityDrawerOpen = !_activityDrawerOpen;
             _activityDrawer.Visibility = _activityDrawerOpen ? Visibility.Visible : Visibility.Collapsed;
-            _activityToggleBtn.Background = _activityDrawerOpen ? AccentBlueBg : BgElevated;
-            _activityToggleBtn.Foreground = _activityDrawerOpen ? AccentBlue : TextSecondary;
-            _activityToggleBtn.BorderBrush = _activityDrawerOpen ? AccentBlue : BorderSubtle;
+            SetButtonStyle(_activityToggleBtn, null,
+                _activityDrawerOpen ? AccentBlueBg : BgElevated,
+                _activityDrawerOpen ? AccentBlue : TextSecondary,
+                _activityDrawerOpen ? AccentBlue : BorderSubtle);
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(OnHostWindowMovedOrResized));
         }
 
@@ -1843,13 +1783,27 @@ namespace RoMulti
                 bool onInstancesTab = IsDashboardVisible && _instancesTab != null && _instancesTab.IsChecked == true;
 
                 // Determine whether we need Core Audio COM enumeration this tick.
-                bool hasUnmutedAfk = _latestScan.Any(x => x.Role == InstanceRole.AfkSaver && !x.IsAudioMuted && !_manualAudioOverridePids.Contains(x.ProcessId));
-                bool hasUncachedAudio = _latestScan.Any(x => !_cachedAudioMuted.ContainsKey(x.ProcessId));
+                bool hasUnmutedAfk = _latestScan.Any(x =>
+                {
+                    InstanceRuntimeState st;
+                    return x.Role == InstanceRole.AfkSaver && !x.IsAudioMuted &&
+                           !(_instanceStates.TryGetValue(x.ProcessId, out st) && st.ManualAudioOverride);
+                });
+                bool hasUncachedAudio = _latestScan.Any(x =>
+                {
+                    InstanceRuntimeState st;
+                    return !_instanceStates.TryGetValue(x.ProcessId, out st) || !st.CachedAudioMuted.HasValue;
+                });
                 bool queryAudio = forceHandleScan || onInstancesTab || hasUnmutedAfk || hasUncachedAudio || _latestScan.Count == 0;
 
                 // Fast pass first: discover processes & windows without heavy kernel handle snapshot.
-                var labels = new Dictionary<int, string>(_customLabels);
-                var roles = new Dictionary<int, InstanceRole>(_instanceRoles);
+                var labels = new Dictionary<int, string>();
+                var roles = new Dictionary<int, InstanceRole>();
+                foreach (var kv in _instanceStates)
+                {
+                    if (!string.IsNullOrEmpty(kv.Value.CustomLabel)) labels[kv.Key] = kv.Value.CustomLabel;
+                    if (kv.Value.Role.HasValue) roles[kv.Key] = kv.Value.Role.Value;
+                }
                 var scanned = await Task.Run(() => _engine.ScanRobloxInstances(
                     labels,
                     roles,
@@ -1862,24 +1816,24 @@ namespace RoMulti
                 // Preserve cached audio mute flags if we skipped Core Audio COM query this tick.
                 if (queryAudio)
                 {
-                    _cachedAudioMuted.Clear();
+                    foreach (var st in _instanceStates.Values) st.CachedAudioMuted = null;
                     foreach (var inst in scanned)
-                        _cachedAudioMuted[inst.ProcessId] = inst.IsAudioMuted;
+                        GetOrCreateState(inst.ProcessId).CachedAudioMuted = inst.IsAudioMuted;
                 }
                 else
                 {
                     foreach (var inst in scanned)
                     {
-                        bool muted;
-                        if (_cachedAudioMuted.TryGetValue(inst.ProcessId, out muted))
-                            inst.IsAudioMuted = muted;
+                        InstanceRuntimeState st;
+                        if (_instanceStates.TryGetValue(inst.ProcessId, out st) && st.CachedAudioMuted.HasValue)
+                            inst.IsAudioMuted = st.CachedAudioMuted.Value;
                     }
                 }
 
                 PruneInstanceState(scanned);
                 UpdateInstanceRoles(scanned, autoAfkNew);
                 foreach (var inst in scanned)
-                    _lastKnownInstances[inst.ProcessId] = inst.Label;
+                    GetOrCreateState(inst.ProcessId).LastKnownLabel = inst.Label;
 
                 // Selectively scan kernel handles:
                 // - Always scan new processes (<20s old or no game window yet) because Roblox creates
@@ -1902,10 +1856,12 @@ namespace RoMulti
                         inst.StartTime == DateTime.MinValue ||
                         (nowLocal - inst.StartTime).TotalSeconds < NewProcessGraceSeconds;
 
-                    CachedHandleSnapshot cached;
+                    InstanceRuntimeState handleState;
+                    CachedHandleSnapshot cached = _instanceStates.TryGetValue(inst.ProcessId, out handleState)
+                        ? handleState.CachedHandles : null;
                     if (fullHandleScan ||
                         isYoungOrWindowless ||
-                        !_cachedHandles.TryGetValue(inst.ProcessId, out cached) ||
+                        cached == null ||
                         cached.IncludeMutex != includeMutex ||
                         cached.State == SingletonState.Locked ||
                         cached.State == SingletonState.AccessDenied ||
@@ -1931,7 +1887,7 @@ namespace RoMulti
                     foreach (var inst in scanned)
                     {
                         if (!pidsNeedingHandles.Contains(inst.ProcessId)) continue;
-                        _cachedHandles[inst.ProcessId] = new CachedHandleSnapshot
+                        GetOrCreateState(inst.ProcessId).CachedHandles = new CachedHandleSnapshot
                         {
                             State = inst.State,
                             Handles = inst.Handles,
@@ -1954,7 +1910,7 @@ namespace RoMulti
                         DateTime scanStamp = DateTime.UtcNow;
                         foreach (var inst in scanned)
                         {
-                            _cachedHandles[inst.ProcessId] = new CachedHandleSnapshot
+                            GetOrCreateState(inst.ProcessId).CachedHandles = new CachedHandleSnapshot
                             {
                                 State = inst.State,
                                 Handles = inst.Handles,
@@ -2024,9 +1980,7 @@ namespace RoMulti
                 }
 
                 if (_closed || !IsDashboardVisible) return;
-
-                if (!_closed && IsDashboardVisible)
-                    ApplyScanToUi(scanned, availRamGb);
+                ApplyScanToUi(scanned, availRamGb);
             }
             catch (Exception ex)
             {
@@ -2038,22 +1992,23 @@ namespace RoMulti
             }
         }
 
-        private bool IsBackgroundAfk(RobloxInstanceInfo inst)
+        private bool IsBackgroundAfk(RobloxInstanceInfo inst, IntPtr foreground)
         {
-            IntPtr foreground = NativeMethods.GetForegroundWindow();
             return inst.Role == InstanceRole.AfkSaver && inst.Windows.Count > 0 &&
                 !inst.Windows.Any(window => window.Handle == foreground || window.Handle == _dockedHwnd);
         }
 
         private List<RobloxInstanceInfo> FindBackgroundAfkInstances(List<RobloxInstanceInfo> instances)
         {
-            return instances.Where(IsBackgroundAfk).ToList();
+            IntPtr foreground = NativeMethods.GetForegroundWindow();
+            return instances.Where(inst => IsBackgroundAfk(inst, foreground)).ToList();
         }
 
         private async Task UpdatePerformancePrioritiesAsync(List<RobloxInstanceInfo> scanned, bool enabled)
         {
             var mainInstances = scanned.Where(x => enabled && x.Role == InstanceRole.Main && x.StartTime != DateTime.MinValue).ToList();
-            bool hasAfk = scanned.Any(x => x.Role == InstanceRole.AfkSaver);
+            bool hasAfk = AfkOptimizer.ShouldIsolateMain(enabled, _afkCpuCapToggle.IsChecked == true,
+                scanned, AfkOptimizer.HasAfkCoreRestriction);
 
             await Task.Run(() =>
             {
@@ -2071,75 +2026,93 @@ namespace RoMulti
             {
                 if (_closed) return;
                 eligible.Add(inst.ProcessId);
+                var st = GetOrCreateState(inst.ProcessId);
 
-                DateTime saved;
-                if (!(_boostedPriorities.TryGetValue(inst.ProcessId, out saved) && saved == inst.StartTime) &&
-                    _attemptedBoosts.Add(inst.ProcessId))
+                if (!(st.BoostedStartTime.HasValue && st.BoostedStartTime.Value == inst.StartTime) &&
+                    !st.AttemptedBoost)
                 {
+                    st.AttemptedBoost = true;
                     string error = null;
                     bool boosted = await Task.Run(() =>
                         AfkOptimizer.TryBoostMainPriority(inst.ProcessId, inst.StartTime.ToFileTimeUtc(), out error));
                     if (_closed) return;
-                    if (boosted) _boostedPriorities[inst.ProcessId] = inst.StartTime;
+                    if (boosted) st.BoostedStartTime = inst.StartTime;
                     if (error != null) Log("WARN", inst.Label + ": " + error);
                 }
 
                 // Isolate Main away from AFK cores when AFK instances are running (6+ thread CPUs only).
-                if (hasAfk && !_isolatedMainPids.Contains(inst.ProcessId))
+                if (hasAfk && !st.IsolatedMain)
                 {
                     string isoErr = null;
                     bool isoOk = await Task.Run(() => AfkOptimizer.SetMainCoreIsolation(inst.ProcessId, true, out isoErr));
                     if (_closed) return;
-                    if (isoOk) _isolatedMainPids.Add(inst.ProcessId);
+                    if (isoOk) st.IsolatedMain = true;
                 }
-                else if (!hasAfk && _isolatedMainPids.Contains(inst.ProcessId))
+                else if (!hasAfk && st.IsolatedMain)
                 {
                     string isoErr = null;
-                    await Task.Run(() => AfkOptimizer.SetMainCoreIsolation(inst.ProcessId, false, out isoErr));
+                    bool restored = await Task.Run(() => AfkOptimizer.SetMainCoreIsolation(inst.ProcessId, false, out isoErr));
                     if (_closed) return;
-                    _isolatedMainPids.Remove(inst.ProcessId);
+                    if (restored) st.IsolatedMain = false;
                 }
             }
 
-            var toReleasePriority = _boostedPriorities.Where(kv => !eligible.Contains(kv.Key)).ToList();
-            var toReleaseIsolation = _isolatedMainPids.Where(pid => !eligible.Contains(pid)).ToList();
+            var toReleasePriority = _instanceStates
+                .Where(kv => !eligible.Contains(kv.Key) && kv.Value.BoostedStartTime.HasValue)
+                .Select(kv => new KeyValuePair<int, DateTime>(kv.Key, kv.Value.BoostedStartTime.Value))
+                .ToList();
+            var toReleaseIsolation = _instanceStates
+                .Where(kv => !eligible.Contains(kv.Key) && kv.Value.IsolatedMain)
+                .Select(kv => kv.Key)
+                .ToList();
             if (toReleasePriority.Count > 0 || toReleaseIsolation.Count > 0)
             {
                 foreach (var kv in toReleasePriority)
                 {
-                    _boostedPriorities.Remove(kv.Key);
-                    _attemptedBoosts.Remove(kv.Key);
+                    var st = _instanceStates[kv.Key];
+                    st.BoostedStartTime = null;
+                    st.AttemptedBoost = false;
                 }
-                foreach (int pid in toReleaseIsolation)
-                    _isolatedMainPids.Remove(pid);
-
-                await Task.Run(() =>
+                var restoredIsolation = await Task.Run(() =>
                 {
+                    var restored = new List<int>();
                     foreach (int pid in toReleaseIsolation)
                     {
                         string ignored;
-                        AfkOptimizer.SetMainCoreIsolation(pid, false, out ignored);
+                        if (AfkOptimizer.SetMainCoreIsolation(pid, false, out ignored))
+                            restored.Add(pid);
                     }
                     foreach (var kv in toReleasePriority)
                         AfkOptimizer.ReleaseMainPriority(kv.Key, kv.Value.ToFileTimeUtc());
+                    return restored;
                 });
                 if (_closed) return;
+                foreach (int pid in restoredIsolation)
+                {
+                    InstanceRuntimeState st;
+                    if (_instanceStates.TryGetValue(pid, out st)) st.IsolatedMain = false;
+                }
             }
-            _attemptedBoosts.RemoveWhere(pid => !eligible.Contains(pid));
+            foreach (var kv in _instanceStates)
+            {
+                if (!eligible.Contains(kv.Key)) kv.Value.AttemptedBoost = false;
+            }
         }
 
         private void RestorePerformancePriority(int pid)
         {
-            _attemptedBoosts.Remove(pid);
-            if (_isolatedMainPids.Remove(pid))
+            InstanceRuntimeState st;
+            if (!_instanceStates.TryGetValue(pid, out st)) return;
+            st.AttemptedBoost = false;
+            if (st.IsolatedMain)
             {
                 string ignored;
-                AfkOptimizer.SetMainCoreIsolation(pid, false, out ignored);
+                if (AfkOptimizer.SetMainCoreIsolation(pid, false, out ignored))
+                    st.IsolatedMain = false;
             }
-            DateTime saved;
-            if (!_boostedPriorities.TryGetValue(pid, out saved)) return;
-            AfkOptimizer.ReleaseMainPriority(pid, saved.ToFileTimeUtc());
-            _boostedPriorities.Remove(pid);
+            if (!st.BoostedStartTime.HasValue) return;
+            AfkOptimizer.ReleaseMainPriority(pid, st.BoostedStartTime.Value.ToFileTimeUtc());
+            st.BoostedStartTime = null;
         }
 
         private async Task RunPeriodicSafeRamTrimAsync(List<RobloxInstanceInfo> scanned, bool trimAfkProcesses)
@@ -2166,63 +2139,36 @@ namespace RoMulti
             var reusedPids = new HashSet<int>();
             foreach (var inst in scanned)
             {
-                long prevTicks;
+                InstanceRuntimeState st;
                 if (inst.StartTime != DateTime.MinValue &&
-                    _instanceStartTicks.TryGetValue(inst.ProcessId, out prevTicks) &&
-                    prevTicks > 0 &&
-                    Math.Abs(inst.StartTime.ToUniversalTime().Ticks - prevTicks) > 20000000L)
+                    _instanceStates.TryGetValue(inst.ProcessId, out st) &&
+                    st.StartTimeUtcTicks > 0 &&
+                    Math.Abs(inst.StartTime.ToUniversalTime().Ticks - st.StartTimeUtcTicks) > 20000000L)
                 {
                     reusedPids.Add(inst.ProcessId);
                 }
             }
 
-            // Detect unexpected Roblox crashes (exited or PID reused without user clicking Close in RoMulti).
+            // Detect unexpected Roblox crashes and prune all stale per-PID state in one pass.
             bool alertsOn = _disconnectAlertsToggle != null && _disconnectAlertsToggle.IsChecked == true;
-            foreach (var kv in _lastKnownInstances.Where(p => !activePids.Contains(p.Key) || reusedPids.Contains(p.Key)).ToList())
+            Func<int, bool> isStale = pid => !activePids.Contains(pid) || reusedPids.Contains(pid);
+            foreach (var kv in _instanceStates.Where(p => isStale(p.Key)).ToList())
             {
-                _lastKnownInstances.Remove(kv.Key);
-                if (!_intentionalClosedPids.Remove(kv.Key) && alertsOn)
+                var st = kv.Value;
+                if (!string.IsNullOrEmpty(st.LastKnownLabel) && !st.IntentionalClose && alertsOn)
                 {
-                    string crashMsg = string.Format("{0} (PID {1}) closed or crashed unexpectedly.", kv.Value, kv.Key);
+                    string crashMsg = string.Format("{0} (PID {1}) closed or crashed unexpectedly.", st.LastKnownLabel, kv.Key);
                     Log("WARN", crashMsg);
                     if (_trayIcon != null)
                         _trayIcon.ShowBalloonTip(3500, "RoMulti — Instance Closed", crashMsg, Forms.ToolTipIcon.Warning);
                     RobloxLogWatcher.SendDiscordAlertAsync(_discordWebhookUrl, "RoMulti — Crash / Exit Alert", crashMsg);
                 }
+                if (st.AppliedAfkProfile || st.IsolatedMain)
+                    AfkOptimizer.ReleaseJobForDeadPid(kv.Key);
+                _instanceStates.Remove(kv.Key);
             }
-            foreach (var inst in scanned)
-                _lastKnownInstances[inst.ProcessId] = inst.Label;
-            _intentionalClosedPids.RemoveWhere(pid => !activePids.Contains(pid) || reusedPids.Contains(pid));
-
-            Func<int, bool> isStale = pid => !activePids.Contains(pid) || reusedPids.Contains(pid);
-            foreach (int deadPid in _customLabels.Keys.Where(isStale).ToList())
-                _customLabels.Remove(deadPid);
-            foreach (int deadPid in _instanceRoles.Keys.Where(isStale).ToList())
-                _instanceRoles.Remove(deadPid);
-            foreach (int deadPid in _antiAfkOverrides.Keys.Where(isStale).ToList())
-                _antiAfkOverrides.Remove(deadPid);
-            foreach (int deadPid in _instanceStartTicks.Keys.Where(isStale).ToList())
-                _instanceStartTicks.Remove(deadPid);
-            foreach (int deadPid in _cachedHandles.Keys.Where(isStale).ToList())
-                _cachedHandles.Remove(deadPid);
-            foreach (int deadPid in _cachedAudioMuted.Keys.Where(isStale).ToList())
-                _cachedAudioMuted.Remove(deadPid);
             foreach (int deadPid in _restoredSession.Keys.Where(isStale).ToList())
                 _restoredSession.Remove(deadPid);
-            foreach (int deadPid in _appliedAfkPids.Where(isStale).Concat(_isolatedMainPids.Where(isStale)).Distinct().ToList())
-                AfkOptimizer.ReleaseJobForDeadPid(deadPid);
-            _appliedAfkPids.RemoveWhere(pid => isStale(pid));
-            _checkedMainCpuJobs.RemoveWhere(pid => isStale(pid));
-            _isolatedMainPids.RemoveWhere(pid => isStale(pid));
-            _manualAudioOverridePids.RemoveWhere(pid => isStale(pid));
-            _attemptedBoosts.RemoveWhere(pid => isStale(pid));
-            foreach (int deadPid in _boostedPriorities.Keys.Where(isStale).ToList())
-                _boostedPriorities.Remove(deadPid);
-            foreach (var pid in _profileResults.Keys.Where(isStale).ToList())
-            {
-                _profileResults.Remove(pid);
-                _profileRetryAfter.Remove(pid);
-            }
             DateTime cutoff = DateTime.UtcNow.AddSeconds(-45);
             foreach (int pid in _pendingAfkLaunches.Where(p => p.Value < cutoff).Select(p => p.Key).ToList())
                 _pendingAfkLaunches.Remove(pid);
@@ -2235,8 +2181,18 @@ namespace RoMulti
             // First pass: restore any persisted roles/labels or OS-level Eco AFK state before deciding new-account defaults.
             foreach (var inst in scanned)
             {
+                var st = GetOrCreateState(inst.ProcessId);
                 if (inst.StartTime != DateTime.MinValue)
-                    _instanceStartTicks[inst.ProcessId] = inst.StartTime.ToUniversalTime().Ticks;
+                    st.StartTimeUtcTicks = inst.StartTime.ToUniversalTime().Ticks;
+
+                SavedInstanceSession bookmark;
+                if (_pendingBookmarkRoles.TryGetValue(inst.ProcessId, out bookmark) &&
+                    inst.StartTime != DateTime.MinValue)
+                {
+                    _pendingBookmarkRoles.Remove(inst.ProcessId);
+                    if (GameBookmarkStore.MatchesLaunch(bookmark, inst))
+                        st.Role = bookmark.Role;
+                }
 
                 DateTime launchedAt;
                 if (_pendingAfkLaunches.TryGetValue(inst.ProcessId, out launchedAt) &&
@@ -2244,10 +2200,10 @@ namespace RoMulti
                 {
                     _pendingAfkLaunches.Remove(inst.ProcessId);
                     if (inst.StartTime.ToUniversalTime() == launchedAt)
-                        _instanceRoles[inst.ProcessId] = InstanceRole.AfkSaver;
+                        st.Role = InstanceRole.AfkSaver;
                 }
 
-                if (_instanceRoles.ContainsKey(inst.ProcessId)) continue;
+                if (st.Role.HasValue) continue;
 
                 SavedInstanceSession saved;
                 if (_restoredSession.TryGetValue(inst.ProcessId, out saved))
@@ -2255,12 +2211,12 @@ namespace RoMulti
                     _restoredSession.Remove(inst.ProcessId);
                     if (InstanceSessionStore.MatchesProcess(saved, inst.ProcessId, inst.StartTime))
                     {
-                        _instanceRoles[inst.ProcessId] = saved.Role;
+                        st.Role = saved.Role;
                         if (saved.AntiAfkModeOverride != InstanceAntiAfkMode.Default)
-                            _antiAfkOverrides[inst.ProcessId] = saved.AntiAfkModeOverride;
+                            st.AntiAfkOverride = saved.AntiAfkModeOverride;
                         if (!string.IsNullOrWhiteSpace(saved.CustomLabel))
                         {
-                            _customLabels[inst.ProcessId] = saved.CustomLabel;
+                            st.CustomLabel = saved.CustomLabel;
                             inst.Label = saved.CustomLabel;
                         }
                         continue;
@@ -2269,36 +2225,29 @@ namespace RoMulti
 
                 // Fallback: if Roblox is already running at BelowNormal/Idle priority from a previous RoMulti session, keep it AFK Saver.
                 if (inst.IsEcoMode)
-                {
-                    _instanceRoles[inst.ProcessId] = InstanceRole.AfkSaver;
-                }
+                    st.Role = InstanceRole.AfkSaver;
             }
 
-            if (_pendingBookmarkAfkCount > 0 && DateTime.UtcNow > _pendingBookmarkAfkUntilUtc)
-                _pendingBookmarkAfkCount = 0;
+            long oldestPendingBookmark = DateTime.UtcNow.AddMinutes(-2).Ticks;
+            foreach (int pid in _pendingBookmarkRoles.Where(x => x.Value.StartTimeUtcTicks < oldestPendingBookmark)
+                .Select(x => x.Key).ToList())
+                _pendingBookmarkRoles.Remove(pid);
 
-            bool hasMain = scanned.Any(x => _instanceRoles.ContainsKey(x.ProcessId) && _instanceRoles[x.ProcessId] == InstanceRole.Main);
+            bool hasMain = scanned.Any(x =>
+            {
+                InstanceRuntimeState st;
+                return _instanceStates.TryGetValue(x.ProcessId, out st) && st.Role == InstanceRole.Main;
+            });
             foreach (var inst in scanned)
             {
-                InstanceRole role;
-                if (!_instanceRoles.TryGetValue(inst.ProcessId, out role))
+                var st = GetOrCreateState(inst.ProcessId);
+                if (!st.Role.HasValue)
                 {
-                    if (_pendingBookmarkAfkCount > 0 && DateTime.UtcNow <= _pendingBookmarkAfkUntilUtc)
-                    {
-                        role = InstanceRole.AfkSaver;
-                        _pendingBookmarkAfkCount--;
-                    }
-                    else
-                    {
-                        role = hasMain && autoAfkNew ? InstanceRole.AfkSaver : InstanceRole.Main;
-                    }
-                    _instanceRoles.Add(inst.ProcessId, role);
-                    if (role == InstanceRole.Main) hasMain = true;
+                    st.Role = hasMain && autoAfkNew ? InstanceRole.AfkSaver : InstanceRole.Main;
+                    if (st.Role == InstanceRole.Main) hasMain = true;
                 }
-                inst.Role = role;
-                InstanceAntiAfkMode overrideMode;
-                _antiAfkOverrides.TryGetValue(inst.ProcessId, out overrideMode);
-                inst.AntiAfkModeOverride = overrideMode;
+                inst.Role = st.Role.Value;
+                inst.AntiAfkModeOverride = st.AntiAfkOverride;
             }
 
             PersistInstanceSession();
@@ -2307,23 +2256,19 @@ namespace RoMulti
         private void PersistInstanceSession()
         {
             var entries = new List<SavedInstanceSession>();
-            foreach (var kv in _instanceRoles)
+            foreach (var kv in _instanceStates)
             {
-                long startTicks;
-                if (!_instanceStartTicks.TryGetValue(kv.Key, out startTicks) || startTicks <= 0)
+                var st = kv.Value;
+                if (!st.Role.HasValue || st.StartTimeUtcTicks <= 0)
                     continue;
 
-                string label = null;
-                _customLabels.TryGetValue(kv.Key, out label);
-                InstanceAntiAfkMode overrideMode;
-                _antiAfkOverrides.TryGetValue(kv.Key, out overrideMode);
                 entries.Add(new SavedInstanceSession
                 {
                     ProcessId = kv.Key,
-                    StartTimeUtcTicks = startTicks,
-                    Role = kv.Value,
-                    CustomLabel = label,
-                    AntiAfkModeOverride = overrideMode
+                    StartTimeUtcTicks = st.StartTimeUtcTicks,
+                    Role = st.Role.Value,
+                    CustomLabel = st.CustomLabel,
+                    AntiAfkModeOverride = st.AntiAfkOverride
                 });
             }
 
@@ -2340,25 +2285,27 @@ namespace RoMulti
             foreach (var inst in scanned)
             {
                 if (_closed) return;
+                var st = GetOrCreateState(inst.ProcessId);
                 if (inst.Role == InstanceRole.Main)
                 {
-                    if (!_checkedMainCpuJobs.Add(inst.ProcessId) || _profileResults.ContainsKey(inst.ProcessId)) continue;
+                    if (st.CheckedMainCpuJob || st.ProfileResult != null) continue;
+                    st.CheckedMainCpuJob = true;
                     var result = new AfkApplyResult { Role = InstanceRole.Main, AffinityApplied = true };
                     string error = null;
                     result.CpuCapApplied = await Task.Run(() => AfkOptimizer.SetCpuRateCap(inst.ProcessId, false, 0, out error));
                     if (_closed) return;
                     if (error != null) result.Warnings.Add(error);
-                    _profileResults[inst.ProcessId] = result;
+                    st.ProfileResult = result;
                     continue;
                 }
 
-                bool first = _appliedAfkPids.Add(inst.ProcessId);
-                DateTime retryAt;
-                if (first || (_profileRetryAfter.TryGetValue(inst.ProcessId, out retryAt) && DateTime.UtcNow >= retryAt))
+                bool first = !st.AppliedAfkProfile;
+                if (first) st.AppliedAfkProfile = true;
+                if (first || (st.ProfileRetryAfter.HasValue && DateTime.UtcNow >= st.ProfileRetryAfter.Value))
                 {
-                    await ApplyInstanceProfileAsync(inst, InstanceRole.AfkSaver, trim: first && IsBackgroundAfk(inst));
+                    await ApplyInstanceProfileAsync(inst, InstanceRole.AfkSaver, trim: first && IsBackgroundAfk(inst, NativeMethods.GetForegroundWindow()));
                 }
-                else if (!inst.IsAudioMuted && !_manualAudioOverridePids.Contains(inst.ProcessId))
+                else if (!inst.IsAudioMuted && !st.ManualAudioOverride)
                 {
                     string error = null;
                     bool muted = await Task.Run(() => AfkOptimizer.SetProcessAudioMute(inst.ProcessId, true, out error));
@@ -2366,7 +2313,7 @@ namespace RoMulti
                     if (muted)
                     {
                         inst.IsAudioMuted = true;
-                        _cachedAudioMuted[inst.ProcessId] = true;
+                        st.CachedAudioMuted = true;
                         Log("OK", "Muted late audio session for " + inst.Label + ".");
                     }
                 }
@@ -2380,15 +2327,16 @@ namespace RoMulti
             bool useCpuCap = _afkCpuCapToggle.IsChecked == true;
             var result = await Task.Run(() => AfkOptimizer.ApplyRoleProfile(inst.ProcessId, role, useCpuCap, 8, trim));
             if (_closed) return;
-            _profileResults[inst.ProcessId] = result;
+            var st = GetOrCreateState(inst.ProcessId);
+            st.ProfileResult = result;
             if (role == InstanceRole.AfkSaver && (!result.CpuCapApplied || !result.AffinityApplied || !result.EfficiencyApplied))
-                _profileRetryAfter[inst.ProcessId] = DateTime.UtcNow.AddSeconds(45);
+                st.ProfileRetryAfter = DateTime.UtcNow.AddSeconds(45);
             else
-                _profileRetryAfter.Remove(inst.ProcessId);
+                st.ProfileRetryAfter = null;
             if (result.AudioMuteUpdated)
             {
                 inst.IsAudioMuted = role == InstanceRole.AfkSaver;
-                _cachedAudioMuted[inst.ProcessId] = inst.IsAudioMuted;
+                st.CachedAudioMuted = inst.IsAudioMuted;
             }
             LogAfkApplyResult(inst.Label, result);
         }
@@ -2405,8 +2353,8 @@ namespace RoMulti
             {
                 if (_closed) return;
                 var inst = _latestScan.FirstOrDefault(x => x.ProcessId == pid && x.StartTime == start);
-                InstanceRole role;
-                if (inst == null || !_instanceRoles.TryGetValue(pid, out role)) return;
+                InstanceRuntimeState st;
+                if (inst == null || !_instanceStates.TryGetValue(pid, out st) || !st.Role.HasValue) return;
                 CancelAntiAfkPulse();
                 RestorePerformancePriority(pid);
                 foreach (var window in inst.Windows)
@@ -2414,7 +2362,7 @@ namespace RoMulti
                     _sizedAfkWindows.Remove(window.Handle);
                     _resizeRetryAfter.Remove(window.Handle);
                 }
-                await ApplyInstanceProfileAsync(inst, role);
+                await ApplyInstanceProfileAsync(inst, st.Role.Value);
             }
             finally { _updateGate.Release(); }
 
@@ -2423,9 +2371,10 @@ namespace RoMulti
 
         private void UpdateProfileDisplay(RobloxInstanceInfo inst)
         {
-            AfkApplyResult result;
-            _profileResults.TryGetValue(inst.ProcessId, out result);
-            bool boost = _boostedPriorities.ContainsKey(inst.ProcessId);
+            InstanceRuntimeState st;
+            _instanceStates.TryGetValue(inst.ProcessId, out st);
+            AfkApplyResult result = st != null ? st.ProfileResult : null;
+            bool boost = st != null && st.BoostedStartTime.HasValue;
             var warnings = new List<string>();
             if (result != null)
                 warnings.AddRange(result.Warnings.Where(w => !w.StartsWith("No active audio session", StringComparison.OrdinalIgnoreCase)));
@@ -2440,7 +2389,7 @@ namespace RoMulti
                     if (AfkOptimizer.IsTimerBoostActive) parts.Add("1ms Timer");
                     if (AfkOptimizer.IsPowerPlanBoostActive) parts.Add("High-Perf Power");
                     if (AfkOptimizer.IsHighPerfGpuApplied) parts.Add("High-Perf GPU");
-                    if (_isolatedMainPids.Contains(inst.ProcessId)) parts.Add("Isolated Cores");
+                    if (st != null && st.IsolatedMain) parts.Add("Isolated Cores");
                     if (_dwmPausedForGaming) parts.Add("DWM Paused");
                     inst.ProfileDetail = parts.Count > 0 ? string.Join(" · ", parts) : "Performance Mode active";
                 }
@@ -2571,8 +2520,7 @@ namespace RoMulti
             if (inst == null) return;
 
             var mode = (InstanceAntiAfkMode)_instanceAntiAfkPicker.SelectedIndex;
-            if (mode == InstanceAntiAfkMode.Default) _antiAfkOverrides.Remove(inst.ProcessId);
-            else _antiAfkOverrides[inst.ProcessId] = mode;
+            GetOrCreateState(inst.ProcessId).AntiAfkOverride = mode;
 
             CancelAntiAfkPulse();
             if (inst.Role == InstanceRole.Main && mode != InstanceAntiAfkMode.Default && mode != InstanceAntiAfkMode.Off &&
@@ -2603,19 +2551,9 @@ namespace RoMulti
 
             _selectedPid = selected.ProcessId;
             if (selected.Role == InstanceRole.AfkSaver)
-            {
-                _toggleAfkBtn.Content = "Set as Main";
-                _toggleAfkBtn.Background = AccentBlueBg;
-                _toggleAfkBtn.Foreground = AccentBlue;
-                _toggleAfkBtn.BorderBrush = AccentBlue;
-            }
+                SetButtonStyle(_toggleAfkBtn, "Set as Main", AccentBlueBg, AccentBlue, AccentBlue);
             else
-            {
-                _toggleAfkBtn.Content = "Set AFK Saver";
-                _toggleAfkBtn.Background = TealBg;
-                _toggleAfkBtn.Foreground = TealAccent;
-                _toggleAfkBtn.BorderBrush = TealAccent;
-            }
+                SetButtonStyle(_toggleAfkBtn, "Set AFK Saver", TealBg, TealAccent, TealAccent);
 
             if (selected.State == SingletonState.AccessDenied)
             {
@@ -2662,26 +2600,11 @@ namespace RoMulti
 
             // Smart Unlock All button visual state
             if (locked > 0)
-            {
-                _unlockAllBtn.Content = "Unlock (" + locked + ")";
-                _unlockAllBtn.Background = StatusAmberBg;
-                _unlockAllBtn.Foreground = StatusAmber;
-                _unlockAllBtn.BorderBrush = StatusAmber;
-            }
+                SetButtonStyle(_unlockAllBtn, "Unlock (" + locked + ")", StatusAmberBg, StatusAmber, StatusAmber);
             else if (total > 0 && denied == 0)
-            {
-                _unlockAllBtn.Content = "All Unlocked";
-                _unlockAllBtn.Background = StatusGreenBg;
-                _unlockAllBtn.Foreground = StatusGreen;
-                _unlockAllBtn.BorderBrush = StatusGreen;
-            }
+                SetButtonStyle(_unlockAllBtn, "All Unlocked", StatusGreenBg, StatusGreen, StatusGreen);
             else
-            {
-                _unlockAllBtn.Content = "Unlock All";
-                _unlockAllBtn.Background = BgElevated;
-                _unlockAllBtn.Foreground = TextPrimary;
-                _unlockAllBtn.BorderBrush = BorderSubtle;
-            }
+                SetButtonStyle(_unlockAllBtn, "Unlock All", BgElevated, TextPrimary, BorderSubtle);
 
             // Bottom status bar dot + text
             if (total == 0)
@@ -2753,15 +2676,16 @@ namespace RoMulti
             await _updateGate.WaitAsync();
             try
             {
-                if (_closed || !_instanceRoles.ContainsKey(pid)) return;
-                InstanceRole newRole = _instanceRoles[pid] == InstanceRole.AfkSaver
+                InstanceRuntimeState st;
+                if (_closed || !_instanceStates.TryGetValue(pid, out st) || !st.Role.HasValue) return;
+                InstanceRole newRole = st.Role.Value == InstanceRole.AfkSaver
                     ? InstanceRole.Main : InstanceRole.AfkSaver;
                 CancelAntiAfkPulse();
-                _manualAudioOverridePids.Remove(pid);
-                _instanceRoles[pid] = newRole;
+                st.ManualAudioOverride = false;
+                st.Role = newRole;
                 if (newRole == InstanceRole.Main)
                 {
-                    _appliedAfkPids.Remove(pid);
+                    st.AppliedAfkProfile = false;
                     foreach (var window in target.Windows)
                     {
                         _sizedAfkWindows.Remove(window.Handle);
@@ -2773,7 +2697,7 @@ namespace RoMulti
                 {
                     foreach (var window in target.Windows)
                         CapturePreAfkWindowStateIfNormal(window.Handle, pid);
-                    _appliedAfkPids.Add(pid);
+                    st.AppliedAfkProfile = true;
                 }
 
                 PersistInstanceSession();
@@ -2827,7 +2751,7 @@ namespace RoMulti
             }
         }
 
-        private async Task OptimizeRamNowAsync(bool isManual)
+        private async Task OptimizeRamNowAsync()
         {
             var afkTargets = FindBackgroundAfkInstances(_latestScan);
 
@@ -2863,20 +2787,17 @@ namespace RoMulti
             double freedAfk = Math.Max(0, totalBefore - totalAfter);
             double freedSelf = Math.Max(0, selfBefore - selfAfter);
 
-            if (isManual)
+            if (okCount > 0)
             {
-                if (okCount > 0)
-                {
-                    Log("OK", string.Format(
-                        "Optimized RAM: freed ~{0:0} MB from {1} AFK account(s) + ~{2:0} MB from RoMulti.",
-                        freedAfk, okCount, freedSelf));
-                }
-                else
-                {
-                    Log("OK", string.Format(
-                        "Optimized RoMulti RAM (~{0:0} MB freed). Tag accounts as AFK Saver to trim Roblox RAM too.",
-                        freedSelf));
-                }
+                Log("OK", string.Format(
+                    "Optimized RAM: freed ~{0:0} MB from {1} AFK account(s) + ~{2:0} MB from RoMulti.",
+                    freedAfk, okCount, freedSelf));
+            }
+            else
+            {
+                Log("OK", string.Format(
+                    "Optimized RoMulti RAM (~{0:0} MB freed). Tag accounts as AFK Saver to trim Roblox RAM too.",
+                    freedSelf));
             }
 
             await RefreshAsync(allowAutoActions: false);
@@ -2996,7 +2917,7 @@ namespace RoMulti
             string newLabel = PromptRenameDialog(target.Label);
             if (string.IsNullOrWhiteSpace(newLabel)) return;
 
-            _customLabels[target.ProcessId] = newLabel.Trim();
+            GetOrCreateState(target.ProcessId).CustomLabel = newLabel.Trim();
             PersistInstanceSession();
             if (target.WindowHandle != IntPtr.Zero)
                 RobloxHandleEngine.RenameWindow(target.WindowHandle, "Roblox — " + newLabel.Trim());
@@ -3020,8 +2941,9 @@ namespace RoMulti
 
             if (ok)
             {
-                _manualAudioOverridePids.Add(pid);
-                _cachedAudioMuted[pid] = targetMute;
+                var st = GetOrCreateState(pid);
+                st.ManualAudioOverride = true;
+                st.CachedAudioMuted = targetMute;
                 Log("OK", string.Format("{0} audio {1}.", string.IsNullOrWhiteSpace(label) ? ("PID " + pid) : label, targetMute ? "muted" : "unmuted"));
                 await RefreshAsync(allowAutoActions: false);
             }
@@ -3055,7 +2977,7 @@ namespace RoMulti
 
             if (layout == TileLayout.AfkToSecondMonitor)
             {
-                if (!RobloxHandleEngine.HasSecondaryMonitor())
+                if (Forms.Screen.AllScreens.Length <= 1)
                 {
                     Log("WARN", "No secondary monitor detected.");
                     return;
@@ -3107,7 +3029,7 @@ namespace RoMulti
             if (_dockedPid == pid || (hwnd != IntPtr.Zero && _dockedHwnd == hwnd))
                 ReleaseDockedStage(restoreBounds: false);
 
-            _intentionalClosedPids.Add(pid);
+            GetOrCreateState(pid).IntentionalClose = true;
             string err = null;
             bool ok = await Task.Run(() => RobloxHandleEngine.CloseOrKillProcess(pid, out err));
             if (_closed) return;
@@ -3115,7 +3037,8 @@ namespace RoMulti
                 Log("WARN", string.Format("Closed {0} (PID {1}).", displayName, pid));
             else
             {
-                _intentionalClosedPids.Remove(pid);
+                InstanceRuntimeState st;
+                if (_instanceStates.TryGetValue(pid, out st)) st.IntentionalClose = false;
                 Log("ERR", "Failed to close " + displayName + ": " + err);
             }
 
@@ -3144,7 +3067,7 @@ namespace RoMulti
             if (res != MessageBoxResult.Yes) return;
 
             ReleaseDockedStage(restoreBounds: false);
-            foreach (var inst in targets) _intentionalClosedPids.Add(inst.ProcessId);
+            foreach (var inst in targets) GetOrCreateState(inst.ProcessId).IntentionalClose = true;
             var failedPids = new List<int>();
             int killed = await Task.Run(() =>
             {
@@ -3160,7 +3083,11 @@ namespace RoMulti
                 return count;
             });
             if (_closed) return;
-            foreach (int failedPid in failedPids) _intentionalClosedPids.Remove(failedPid);
+            foreach (int failedPid in failedPids)
+            {
+                InstanceRuntimeState st;
+                if (_instanceStates.TryGetValue(failedPid, out st)) st.IntentionalClose = false;
+            }
 
             Log("WARN", "Closed " + killed + " Roblox account(s).");
             await RefreshAsync(allowAutoActions: false);
@@ -3192,30 +3119,7 @@ namespace RoMulti
             bool launchAsAfk = forceLowSpec || (autoAfkEnabled && hasMainRunning);
             bool applyLowSpec = forceLowSpec || (lowSpecEnabled && launchAsAfk);
 
-            bool swappedXml = false;
-            if (applyLowSpec)
-            {
-                string swapNote;
-                swappedXml = RobloxGraphicsSettings.BeginTemporaryLowSpecLaunch(30, out swapNote);
-                if (!swappedXml && !string.IsNullOrEmpty(swapNote))
-                    Log("WARN", swapNote);
-            }
-            else if (!string.Equals(_mainLowEndPreset, "Off", StringComparison.OrdinalIgnoreCase))
-            {
-                int gfx = _mainLowEndPreset == "G1_45" ? 1 : _mainLowEndPreset == "G3_60" ? 3 : 2;
-                int fps = _mainLowEndPreset == "G1_45" ? 45 : 60;
-                string presetNote;
-                if (RobloxGraphicsSettings.ApplyMainSmoothSettings(gfx, fps, out presetNote))
-                    Log("OK", string.Format("Applied Low-End Main preset (Graphics {0}, {1} FPS, ReducedMotion).", gfx, fps));
-                else if (!string.IsNullOrEmpty(presetNote))
-                    Log("WARN", presetNote);
-            }
-
-            if (_performanceModeToggle != null && _performanceModeToggle.IsChecked == true)
-            {
-                string activeExe = RobloxHandleEngine.FindLatestRobloxPlayerExe();
-                AfkOptimizer.EnsureHighPerformanceGpuPreference(activeExe);
-            }
+            bool swappedXml = PrepareLaunchGraphics(applyLowSpec, logMainPresetApplied: true);
 
             string msg;
             int pid;
@@ -3228,28 +3132,12 @@ namespace RoMulti
                 else
                     Log("WARN", "Roblox started without a trackable process ID. Check its AFK Saver role after it opens.");
             }
-            if (swappedXml)
-            {
-                if (ok)
-                {
-                    RobloxGraphicsSettings.ScheduleRestoreAfterLaunch(6000, error =>
-                        Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            if (!_closed) Log("WARN", error);
-                        })));
-                    Log("OK", "Launched AFK Roblox with a temporary Graphics 1 / 30 FPS preset.");
-                }
-                else
-                {
-                    string error = RobloxGraphicsSettings.EndTemporaryLowSpecLaunch();
-                    if (error != null) Log("WARN", error);
-                    Log("ERR", msg);
-                }
-            }
-            else
-            {
-                Log(ok ? "OK" : "ERR", msg);
-            }
+            CompleteLaunchGraphics(
+                ok,
+                swappedXml,
+                "Launched AFK Roblox with a temporary Graphics 1 / 30 FPS preset.",
+                msg,
+                msg);
             if (ok) AwaitUi(RefreshAsync(allowAutoActions: false));
         }
 
@@ -3295,10 +3183,11 @@ namespace RoMulti
 
             if (_antiAfkMenuBtn != null)
             {
-                _antiAfkMenuBtn.Content = enabled ? "● Anti-AFK ▾" : "Anti-AFK ▾";
-                _antiAfkMenuBtn.Background = enabled ? StatusGreenBg : BgElevated;
-                _antiAfkMenuBtn.Foreground = enabled ? StatusGreen : TextPrimary;
-                _antiAfkMenuBtn.BorderBrush = enabled ? StatusGreen : BorderSubtle;
+                SetButtonStyle(_antiAfkMenuBtn,
+                    enabled ? "● Anti-AFK ▾" : "Anti-AFK ▾",
+                    enabled ? StatusGreenBg : BgElevated,
+                    enabled ? StatusGreen : TextPrimary,
+                    enabled ? StatusGreen : BorderSubtle);
             }
 
             if (_trayAntiAfkItem != null)
@@ -3373,7 +3262,7 @@ namespace RoMulti
 
         private bool IsAntiAfkEligible(RobloxInstanceInfo inst)
         {
-            return inst.WindowHandle != IntPtr.Zero && inst.WindowHandle != _dockedHwnd &&
+            return !inst.IsDisconnected && inst.WindowHandle != IntPtr.Zero && inst.WindowHandle != _dockedHwnd &&
                 inst.AntiAfkModeOverride != InstanceAntiAfkMode.Off &&
                 (inst.Role == InstanceRole.AfkSaver || _antiAfkMainToggle.IsChecked == true ||
                     inst.AntiAfkModeOverride != InstanceAntiAfkMode.Default);
@@ -3480,64 +3369,24 @@ namespace RoMulti
 
         private string PromptRenameDialog(string currentLabel)
         {
-            var dlg = new Window
-            {
-                Title = "Rename Account",
-                Width = 380,
-                Height = 180,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Owner = this,
-                ResizeMode = ResizeMode.NoResize,
-                Background = BgSurface,
-                Foreground = TextPrimary,
-                FontFamily = AppFont,
-                FontSize = 13
-            };
-
-            dlg.SourceInitialized += (s, e) =>
-            {
-                NativeMethods.SetTitleBarTheme(new WindowInteropHelper(dlg).Handle, _darkTheme);
-            };
-
-            var stack = new StackPanel { Margin = new Thickness(18) };
-            stack.Children.Add(new TextBlock
+            var body = new StackPanel();
+            body.Children.Add(new TextBlock
             {
                 Text = "Account Label",
-                FontSize = 14.5,
+                FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimary,
                 Margin = new Thickness(0, 0, 0, 8)
             });
-
             var tb = CreateThemedTextBox(currentLabel ?? "");
-            stack.Children.Add(tb);
-
-            var btnBar = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 14, 0, 0)
-            };
+            body.Children.Add(tb);
 
             string result = null;
-            var cancelBtn = CreateCompactButton("Cancel", BgElevated, TextSecondary, BorderSubtle);
-            cancelBtn.Margin = new Thickness(0, 0, 8, 0);
-            cancelBtn.Click += (s, e) => dlg.Close();
-            btnBar.Children.Add(cancelBtn);
-
-            var okBtn = CreateCompactButton("Save", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue);
-            okBtn.IsDefault = true;
-            okBtn.Click += (s, e) =>
+            ShowModalInputDialog("Rename Account", 380, body, "Save", () => { tb.Focus(); tb.SelectAll(); }, () =>
             {
                 result = tb.Text;
-                dlg.Close();
-            };
-            btnBar.Children.Add(okBtn);
-
-            stack.Children.Add(btnBar);
-            dlg.Content = stack;
-            dlg.Loaded += (s, e) => { tb.Focus(); tb.SelectAll(); };
-            dlg.ShowDialog();
+                return true;
+            });
             return result;
         }
 
@@ -3572,7 +3421,7 @@ namespace RoMulti
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Launch AFK (Graphics 1 · 30 FPS)", null, (s, e) => Dispatcher.Invoke(() => LaunchNewRoblox(forceLowSpec: true)));
             menu.Items.Add("Unlock All Now", null, (s, e) => Dispatcher.Invoke(() => AwaitUi(UnlockAllAsync())));
-            menu.Items.Add("Trim AFK RAM Now", null, (s, e) => Dispatcher.Invoke(() => AwaitUi(OptimizeRamNowAsync(isManual: true))));
+            menu.Items.Add("Trim AFK RAM Now", null, (s, e) => Dispatcher.Invoke(() => AwaitUi(OptimizeRamNowAsync())));
             menu.Items.Add("Tile Roblox Windows", null, (s, e) => Dispatcher.Invoke(() => TileAllWindows(TileLayout.AutoGrid)));
             menu.Items.Add("Main + AFK Strip Layout", null, (s, e) => Dispatcher.Invoke(() => TileAllWindows(TileLayout.MainAndAfkStrip)));
             menu.Items.Add(new Forms.ToolStripSeparator());
@@ -3633,7 +3482,7 @@ namespace RoMulti
             bool keepInTray = !_isExiting && (
                 _autoUnlockToggle.IsChecked == true ||
                 (_antiAfkEnabledToggle != null && _antiAfkEnabledToggle.IsChecked == true) ||
-                _instanceRoles.ContainsValue(InstanceRole.AfkSaver));
+                _instanceStates.Values.Any(s => s.Role == InstanceRole.AfkSaver));
 
             if (keepInTray)
             {
@@ -3658,9 +3507,10 @@ namespace RoMulti
             PersistInstanceSession();
             string restoreError = RobloxGraphicsSettings.RestorePendingPreset(closing: true);
             if (restoreError != null) Log("WARN", restoreError);
-            foreach (int pid in _boostedPriorities.Keys.ToList()) RestorePerformancePriority(pid);
+            foreach (int pid in _instanceStates.Where(kv => kv.Value.BoostedStartTime.HasValue || kv.Value.IsolatedMain).Select(kv => kv.Key).ToList())
+                RestorePerformancePriority(pid);
             AfkOptimizer.SetGamingBoostActive(false);
-            CleanupWindowsOverview();
+            SuspendWindowsOverview();
             if (_antiAfkTimer != null) _antiAfkTimer.Stop();
             _refreshTimer.Stop();
             AfkOptimizer.ReleaseAllJobs();
@@ -3706,32 +3556,14 @@ namespace RoMulti
             };
         }
 
-        private Button CreateActionButton(string text, System.Windows.Media.Brush bg, System.Windows.Media.Brush fg, System.Windows.Media.Brush border)
+        private Button CreateButton(string text, System.Windows.Media.Brush bg, System.Windows.Media.Brush fg, System.Windows.Media.Brush border, bool primary = false)
         {
             var btn = new Button
             {
                 Content = text,
-                Padding = new Thickness(13, 6, 13, 6),
-                FontSize = 12.5,
-                FontWeight = FontWeights.SemiBold,
-                Background = bg,
-                Foreground = fg,
-                BorderBrush = border,
-                BorderThickness = new Thickness(1),
-                Cursor = Cursors.Hand
-            };
-            ApplyRoundedButtonTemplate(btn);
-            return btn;
-        }
-
-        private Button CreateCompactButton(string text, System.Windows.Media.Brush bg, System.Windows.Media.Brush fg, System.Windows.Media.Brush border)
-        {
-            var btn = new Button
-            {
-                Content = text,
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 12,
-                FontWeight = FontWeights.Medium,
+                Padding = primary ? new Thickness(13, 6, 13, 6) : new Thickness(10, 4, 10, 4),
+                FontSize = primary ? 12.5 : 12,
+                FontWeight = primary ? FontWeights.SemiBold : FontWeights.Medium,
                 Background = bg,
                 Foreground = fg,
                 BorderBrush = border,
@@ -3825,7 +3657,15 @@ namespace RoMulti
             return lv;
         }
 
-        private static GridViewColumn CreateTextColumn(string header, string bindingPath, double width, bool bold, bool mono)
+        private static GridViewColumn CreateTextColumn(
+            string header,
+            string bindingPath,
+            double width,
+            bool bold,
+            bool mono,
+            string foregroundKey = null,
+            Func<object, SolidColorBrush> foregroundSelect = null,
+            double fontSize = 0)
         {
             var col = new GridViewColumn { Header = header, Width = width };
             var tpl = new DataTemplate();
@@ -3835,6 +3675,14 @@ namespace RoMulti
             tb.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
             if (bold) tb.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
             if (mono) tb.SetValue(TextBlock.FontFamilyProperty, MonoFont);
+            if (fontSize > 0) tb.SetValue(TextBlock.FontSizeProperty, fontSize);
+            if (foregroundKey != null && foregroundSelect != null)
+            {
+                tb.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding(foregroundKey)
+                {
+                    Converter = new CellBrushConverter(foregroundSelect)
+                });
+            }
             tpl.VisualTree = tb;
             col.CellTemplate = tpl;
             return col;
@@ -3875,26 +3723,6 @@ namespace RoMulti
 
             border.AppendChild(tb);
             tpl.VisualTree = border;
-            col.CellTemplate = tpl;
-            return col;
-        }
-
-        private GridViewColumn CreateAudioColumn(string header, double width)
-        {
-            var col = new GridViewColumn { Header = header, Width = width };
-            var tpl = new DataTemplate();
-
-            var tb = new FrameworkElementFactory(typeof(TextBlock));
-            tb.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("AudioDisplay"));
-            tb.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding("IsAudioMuted")
-            {
-                Converter = new CellBrushConverter(value => Equals(value, true) ? TextSecondary : StatusGreen)
-            });
-            tb.SetValue(TextBlock.FontSizeProperty, 11.5);
-            tb.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
-            tb.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
-
-            tpl.VisualTree = tb;
             col.CellTemplate = tpl;
             return col;
         }

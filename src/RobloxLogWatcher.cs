@@ -13,6 +13,7 @@ namespace RoMulti
         public long StartTimeUtcTicks;
         public string LogFilePath;
         public long ReadOffset;
+        public bool SkipPartialLine;
         public string PlaceId;
         public bool IsDisconnected;
         public string DisconnectReason;
@@ -24,6 +25,29 @@ namespace RoMulti
         private static readonly object SyncLock = new object();
         private static readonly Dictionary<int, RobloxLogState> StateByPid = new Dictionary<int, RobloxLogState>();
         private static readonly Regex PlaceIdRegex = new Regex(@"(?:placeid:|place\s+)(\d{5,})", RegexOptions.IgnoreCase);
+        private sealed class DisconnectPattern
+        {
+            public readonly string Code;
+            public readonly string[] Phrases;
+            public readonly string Message;
+
+            public DisconnectPattern(string code, string message, params string[] phrases)
+            {
+                Code = code;
+                Message = message;
+                Phrases = phrases;
+            }
+        }
+
+        private static readonly DisconnectPattern[] DisconnectPatterns =
+        {
+            new DisconnectPattern("277", "Connection lost (Error 277)", "Connection lost", "Lost connection to the game server", "Error Code: 277"),
+            new DisconnectPattern("273", "Same account launched (Error 273)", "Same account launched", "Error Code: 273"),
+            new DisconnectPattern("267", "Kicked from experience (Error 267)", "You were kicked", "Error Code: 267"),
+            new DisconnectPattern("278", "Idle timeout (Error 278)", "Disconnected for being idle", "Error Code: 278"),
+            new DisconnectPattern("279", "Failed to connect (Error 279)", "Failed to connect to the Game", "Error Code: 279")
+        };
+
         private static readonly Regex DisconnectReasonRegex = new Regex(@"disconnect with reason:\s*(\d+)", RegexOptions.IgnoreCase);
 
         public static string GetRobloxLogsDirectory()
@@ -73,20 +97,25 @@ namespace RoMulti
 
         public static void PollLogsForInstances(IList<RobloxInstanceInfo> instances)
         {
+            PollLogsForInstances(instances, GetRobloxLogsDirectory());
+        }
+
+        internal static void PollLogsForInstances(IList<RobloxInstanceInfo> instances, string logsDir)
+        {
             if (instances == null || instances.Count == 0) return;
-            string logsDir = GetRobloxLogsDirectory();
             if (!Directory.Exists(logsDir)) return;
 
             string[] recentFiles = null;
             lock (SyncLock)
             {
+                var unmatched = new List<RobloxInstanceInfo>();
                 foreach (var inst in instances)
                 {
                     if (inst == null) continue;
                     long startTicks = inst.StartTime == DateTime.MinValue ? 0 : inst.StartTime.ToUniversalTime().Ticks;
                     RobloxLogState state;
                     if (!StateByPid.TryGetValue(inst.ProcessId, out state) ||
-                        (startTicks != 0 && state.StartTimeUtcTicks != 0 && Math.Abs(state.StartTimeUtcTicks - startTicks) > 20000000L))
+                        (startTicks != 0 && state.StartTimeUtcTicks != 0 && state.StartTimeUtcTicks != startTicks))
                     {
                         state = new RobloxLogState { StartTimeUtcTicks = startTicks };
                         StateByPid[inst.ProcessId] = state;
@@ -97,18 +126,48 @@ namespace RoMulti
                     }
 
                     if (string.IsNullOrEmpty(state.LogFilePath) || !File.Exists(state.LogFilePath))
+                        unmatched.Add(inst);
+                }
+
+                if (unmatched.Count > 0)
+                {
+                    recentFiles = GetRecentPlayerLogFiles(logsDir);
+                    // Match newest processes first (tie-break by PID asc) so newer clients claim
+                    // their closer logs and no longer block older clients from matching remaining logs.
+                    unmatched.Sort((a, b) =>
                     {
-                        if (recentFiles == null) recentFiles = GetRecentPlayerLogFiles(logsDir);
-                        string matched = FindLogFileForProcess(recentFiles, inst.ProcessId, inst.StartTime, StateByPid);
+                        int cmp = b.StartTime.ToUniversalTime().CompareTo(a.StartTime.ToUniversalTime());
+                        return cmp != 0 ? cmp : a.ProcessId.CompareTo(b.ProcessId);
+                    });
+
+                    foreach (var inst in unmatched)
+                    {
+                        string matched = FindLogFileForProcess(recentFiles, inst.ProcessId, inst.StartTime, StateByPid, instances);
                         if (!string.IsNullOrEmpty(matched))
                         {
-                            state.LogFilePath = matched;
-                            state.ReadOffset = 0;
+                            RobloxLogState prev = StateByPid[inst.ProcessId];
+                            long ticks = inst.StartTime == DateTime.MinValue
+                                ? prev.StartTimeUtcTicks
+                                : inst.StartTime.ToUniversalTime().Ticks;
+                            StateByPid[inst.ProcessId] = new RobloxLogState
+                            {
+                                StartTimeUtcTicks = ticks,
+                                LogFilePath = matched
+                            };
                         }
                     }
+                }
 
-                    if (!string.IsNullOrEmpty(state.LogFilePath))
+                foreach (var inst in instances)
+                {
+                    if (inst == null) continue;
+                    RobloxLogState state;
+                    if (StateByPid.TryGetValue(inst.ProcessId, out state) &&
+                        !string.IsNullOrEmpty(state.LogFilePath) &&
+                        File.Exists(state.LogFilePath))
+                    {
                         TailLogFile(state);
+                    }
                 }
             }
         }
@@ -147,52 +206,28 @@ namespace RoMulti
             if (reasonMatch.Success)
             {
                 string code = reasonMatch.Groups[1].Value;
-                if (code == "277") { isDisconnected = true; disconnectReason = "Connection lost (Error 277)"; return; }
-                if (code == "273") { isDisconnected = true; disconnectReason = "Same account launched (Error 273)"; return; }
-                if (code == "267") { isDisconnected = true; disconnectReason = "Kicked from experience (Error 267)"; return; }
-                if (code == "278") { isDisconnected = true; disconnectReason = "Idle timeout (Error 278)"; return; }
-                if (code == "279") { isDisconnected = true; disconnectReason = "Failed to connect (Error 279)"; return; }
+                foreach (var pat in DisconnectPatterns)
+                {
+                    if (pat.Code == code)
+                    {
+                        isDisconnected = true;
+                        disconnectReason = pat.Message;
+                        return;
+                    }
+                }
             }
 
-            if (line.IndexOf("Connection lost", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                line.IndexOf("Lost connection to the game server", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                line.IndexOf("Error Code: 277", StringComparison.OrdinalIgnoreCase) >= 0)
+            foreach (var pat in DisconnectPatterns)
             {
-                isDisconnected = true;
-                disconnectReason = "Connection lost (Error 277)";
-                return;
-            }
-
-            if (line.IndexOf("Same account launched", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                line.IndexOf("Error Code: 273", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                isDisconnected = true;
-                disconnectReason = "Same account launched (Error 273)";
-                return;
-            }
-
-            if (line.IndexOf("You were kicked", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                line.IndexOf("Error Code: 267", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                isDisconnected = true;
-                disconnectReason = "Kicked from experience (Error 267)";
-                return;
-            }
-
-            if (line.IndexOf("Disconnected for being idle", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                line.IndexOf("Error Code: 278", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                isDisconnected = true;
-                disconnectReason = "Idle timeout (Error 278)";
-                return;
-            }
-
-            if (line.IndexOf("Failed to connect to the Game", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                line.IndexOf("Error Code: 279", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                isDisconnected = true;
-                disconnectReason = "Failed to connect (Error 279)";
-                return;
+                foreach (string phrase in pat.Phrases)
+                {
+                    if (line.IndexOf(phrase, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        isDisconnected = true;
+                        disconnectReason = pat.Message;
+                        return;
+                    }
+                }
             }
 
             if (line.IndexOf("Server disconnected", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -238,7 +273,7 @@ namespace RoMulti
             string[] candidates,
             int pid,
             DateTime startTime,
-            Dictionary<int, RobloxLogState> existing)
+            Dictionary<int, RobloxLogState> existing, IList<RobloxInstanceInfo> instances)
         {
             if (candidates == null || candidates.Length == 0) return null;
 
@@ -259,13 +294,15 @@ namespace RoMulti
                 string fileName = Path.GetFileName(path);
                 if (!IsPlayerGameLogFile(fileName)) continue;
 
-                // Match closest log creation time within +/- 20s of process start time
+                // A log must have been created by a process that was already running.
                 if (startUtc != DateTime.MinValue)
                 {
                     try
                     {
-                        double diff = Math.Abs((File.GetCreationTimeUtc(path) - startUtc).TotalSeconds);
-                        if (diff <= 20.0 && diff < bestTimeDiff)
+                        DateTime created = File.GetCreationTimeUtc(path);
+                        double diff = (created - startUtc).TotalSeconds;
+                        if (diff >= 0 && diff <= 20.0 && diff < bestTimeDiff &&
+                            !HasCloserUnclaimedProcess(instances, existing, pid, startUtc, created))
                         {
                             bestTimeDiff = diff;
                             bestTimeMatch = path;
@@ -278,48 +315,79 @@ namespace RoMulti
             return bestTimeMatch;
         }
 
+        private static bool HasCloserUnclaimedProcess(
+            IList<RobloxInstanceInfo> instances,
+            Dictionary<int, RobloxLogState> existing,
+            int pid,
+            DateTime start,
+            DateTime created)
+        {
+            foreach (var other in instances)
+            {
+                if (other == null || other.ProcessId == pid || other.StartTime == DateTime.MinValue) continue;
+                RobloxLogState otherState;
+                if (existing.TryGetValue(other.ProcessId, out otherState) &&
+                    !string.IsNullOrEmpty(otherState.LogFilePath) &&
+                    File.Exists(otherState.LogFilePath))
+                    continue;
+
+                DateTime otherStart = other.StartTime.ToUniversalTime();
+                if (otherStart <= created &&
+                    (otherStart > start || (otherStart == start && other.ProcessId < pid)))
+                    return true;
+            }
+            return false;
+        }
+
         private static void TailLogFile(RobloxLogState state)
         {
             try
             {
                 using (var fs = new FileStream(state.LogFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    if (fs.Length < state.ReadOffset) state.ReadOffset = 0;
-                    if (fs.Length == state.ReadOffset) return;
+                    long readOffset = state.ReadOffset;
+                    bool skipPartial = state.SkipPartialLine;
+                    if (fs.Length < readOffset)
+                    {
+                        readOffset = 0;
+                        skipPartial = false;
+                    }
+                    if (fs.Length == readOffset) return;
 
-                    bool isInitialRead = state.ReadOffset == 0;
-                    bool skippedHead = false;
+                    bool isInitialRead = readOffset == 0;
                     // On first read of a large existing log, scan up to the last 256 KB so startup stays instant.
                     if (isInitialRead && fs.Length > 262144)
                     {
-                        state.ReadOffset = fs.Length - 262144;
-                        skippedHead = true;
+                        readOffset = fs.Length - 262144;
+                        skipPartial = true;
                     }
 
-                    long toRead = fs.Length - state.ReadOffset;
+                    long toRead = fs.Length - readOffset;
                     if (toRead <= 0) return;
                     if (toRead > 524288) toRead = 524288; // Cap single-tick read to 512 KB
 
                     byte[] buf = new byte[(int)toRead];
-                    fs.Seek(state.ReadOffset, SeekOrigin.Begin);
+                    fs.Seek(readOffset, SeekOrigin.Begin);
                     int bytesRead = fs.Read(buf, 0, buf.Length);
                     if (bytesRead <= 0) return;
 
                     // Only consume up to the last newline so partial mid-flush lines are never split.
                     int lastNewline = Array.LastIndexOf(buf, (byte)'\n', bytesRead - 1);
-                    if (lastNewline < 0) return;
-
-                    int usableBytes = lastNewline + 1;
-                    string chunk = Encoding.UTF8.GetString(buf, 0, usableBytes);
-                    int startIdx = 0;
-                    if (skippedHead)
+                    if (lastNewline < 0)
                     {
-                        int firstNl = chunk.IndexOf('\n');
-                        if (firstNl >= 0 && firstNl + 1 < chunk.Length)
-                            startIdx = firstNl + 1;
+                        if (bytesRead == 524288 || skipPartial)
+                        {
+                            state.ReadOffset = readOffset + bytesRead;
+                            state.SkipPartialLine = true;
+                        }
+                        return;
                     }
 
-                    using (var reader = new StringReader(startIdx > 0 ? chunk.Substring(startIdx) : chunk))
+                    int usableBytes = lastNewline + 1;
+                    int begin = skipPartial ? Array.IndexOf(buf, (byte)'\n', 0, usableBytes) + 1 : 0;
+                    string chunk = Encoding.UTF8.GetString(buf, begin, usableBytes - begin);
+
+                    using (var reader = new StringReader(chunk))
                     {
                         string line;
                         while ((line = reader.ReadLine()) != null)
@@ -336,7 +404,8 @@ namespace RoMulti
                     if (isInitialRead && state.IsDisconnected)
                         state.AlertedDisconnect = true;
 
-                    state.ReadOffset += usableBytes;
+                    state.ReadOffset = readOffset + usableBytes;
+                    state.SkipPartialLine = false;
                 }
             }
             catch { }

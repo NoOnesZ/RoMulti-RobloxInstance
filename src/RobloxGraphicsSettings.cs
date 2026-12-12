@@ -183,11 +183,35 @@ namespace RoMulti
         public static void ScheduleRestoreAfterLaunch(int delayMs, Action<string> reportFailure)
         {
             int waitMs = Math.Max(2000, Math.Min(15000, delayMs));
-            Task.Delay(waitMs).ContinueWith(_ =>
+            Task.Delay(waitMs).ContinueWith(async _ =>
             {
-                string error = EndTemporaryLowSpecLaunch();
+                string error = await RestoreWithRetriesAsync(
+                    EndTemporaryLowSpecLaunch,
+                    () => RestorePendingPreset(),
+                    () => File.Exists(GetBackupXmlPath()),
+                    4,
+                    1000).ConfigureAwait(false);
                 if (error != null && reportFailure != null) reportFailure(error);
             });
+        }
+
+        internal static async Task<string> RestoreWithRetriesAsync(
+            Func<string> initialAttempt,
+            Func<string> retryAttempt,
+            Func<bool> backupExists,
+            int maxRetries,
+            int delayMs)
+        {
+            string error = initialAttempt();
+            for (int i = 0; i < maxRetries && error != null; i++)
+            {
+                // If backup was quarantined or already removed, preserve the failure message instead of overwriting with null.
+                if (!backupExists()) break;
+                if (delayMs > 0) await Task.Delay(delayMs).ConfigureAwait(false);
+                if (!backupExists()) break;
+                error = retryAttempt();
+            }
+            return error;
         }
 
         public static string EndTemporaryLowSpecLaunch()
@@ -223,15 +247,18 @@ namespace RoMulti
 
         private static void RestorePendingLocked()
         {
-            string backup = GetBackupXmlPath();
+            RestorePendingFiles(GetSettingsXmlPath(), GetBackupXmlPath());
+        }
+
+        internal static void RestorePendingFiles(string path, string backup)
+        {
             if (!File.Exists(backup)) return;
 
             string recovery = File.ReadAllText(backup, Encoding.UTF8);
             int separator = recovery.IndexOf('\n');
             if (separator < 0)
             {
-                TryDeleteBackup(backup);
-                throw new InvalidDataException("Removed corrupted graphics recovery file.");
+                throw QuarantineRecovery(backup, new InvalidDataException("Missing recovery header."));
             }
             string header = recovery.Substring(0, separator);
             int fpsCap = 30;
@@ -240,38 +267,31 @@ namespace RoMulti
             {
                 if (!int.TryParse(header.Substring(0, colon), out fpsCap) || fpsCap < 30 || fpsCap > 240)
                 {
-                    TryDeleteBackup(backup);
-                    throw new InvalidDataException("Removed invalid graphics recovery file.");
+                    throw QuarantineRecovery(backup, new InvalidDataException("Invalid recovery FPS cap."));
                 }
                 header = header.Substring(colon + 1);
             }
-            if (header.Length != 64)
-            {
-                TryDeleteBackup(backup);
-                throw new InvalidDataException("Removed corrupted graphics recovery fingerprint.");
-            }
+            if (header.Length != 64 || Array.Exists(header.ToCharArray(), c => !Uri.IsHexDigit(c)))
+                throw QuarantineRecovery(backup, new InvalidDataException("Invalid recovery fingerprint."));
 
-            string path = GetSettingsXmlPath();
-            if (!File.Exists(path))
+            string original = recovery.Substring(separator + 1);
+            try
             {
-                TryDeleteBackup(backup);
-                return;
+                GetProperties(ParseSettings(original));
+            }
+            catch (XmlException ex)
+            {
+                throw QuarantineRecovery(backup, ex);
+            }
+            catch (InvalidDataException ex)
+            {
+                throw QuarantineRecovery(backup, ex);
             }
 
             string current = File.ReadAllText(path, Encoding.UTF8);
-            string original = recovery.Substring(separator + 1);
-            string restored;
-            try
-            {
-                restored = Fingerprint(current) == header
-                    ? original
-                    : RestorePresetProperties(current, original, fpsCap);
-            }
-            catch (XmlException)
-            {
-                TryDeleteBackup(backup);
-                throw new InvalidDataException("Removed unreadable graphics recovery XML.");
-            }
+            string restored = Fingerprint(current) == header
+                ? original
+                : RestorePresetProperties(current, original, fpsCap);
             if (!string.Equals(current, restored, StringComparison.Ordinal))
             {
                 if (!string.Equals(File.ReadAllText(path, Encoding.UTF8), current, StringComparison.Ordinal))
@@ -282,9 +302,10 @@ namespace RoMulti
             File.Delete(backup);
         }
 
-        private static void TryDeleteBackup(string backup)
+        private static InvalidDataException QuarantineRecovery(string backup, Exception cause)
         {
-            try { if (File.Exists(backup)) File.Delete(backup); } catch { }
+            File.Move(backup, backup + ".invalid-" + Guid.NewGuid().ToString("N"));
+            return new InvalidDataException("Invalid graphics backup was quarantined.", cause);
         }
 
         private static string Fingerprint(string content)

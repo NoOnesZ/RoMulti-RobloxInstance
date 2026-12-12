@@ -52,12 +52,8 @@ namespace RoMulti
         private TextBlock _stageStateText;
         private TextBlock _stageTitleText;
         private StackPanel _stageActionsPanel;
-        private Button _stageControlBtn;
         private Button _stageRoleBtn;
-        private Button _stageRenameBtn;
         private Button _stagePopOutBtn;
-        private Button _stageReleaseBtn;
-        private Button _stageCloseBtn;
         private StackPanel _stageEmptyOverlay;
         private TextBlock _stageEmptySub;
         private Button _stageEmptyLaunchBtn;
@@ -99,8 +95,6 @@ namespace RoMulti
             public TextBlock MetaText;
             public Button MuteButton;
             public System.Windows.Shapes.Path MuteIcon;
-            public Button PopOutButton;
-            public Button CloseButton;
             public IntPtr Thumbnail;
             public ThumbnailPlacement LastPlacement;
         }
@@ -114,19 +108,6 @@ namespace RoMulti
         private UIElement BuildAfkSizeSegmentPicker()
         {
             var outer = new StackPanel();
-            var pill = new Border
-            {
-                Background = BgCanvas,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(3)
-            };
-
-            var grid = new Grid();
-            for (int i = 0; i < AfkWindowSize.Options.Length; i++)
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
             var detailText = new TextBlock
             {
                 Text = _afkWindowSize.ToString(),
@@ -135,32 +116,28 @@ namespace RoMulti
                 Margin = new Thickness(2, 4, 2, 0)
             };
 
-            for (int i = 0; i < AfkWindowSize.Options.Length; i++)
-            {
-                var capturedSize = AfkWindowSize.Options[i];
-                var btn = CreateSegmentOption(capturedSize.Name, "AfkWindowSizeGroup", capturedSize == _afkWindowSize);
-                btn.MinWidth = 0;
-                btn.MinHeight = 26;
-                btn.FontSize = 12;
-                btn.Padding = new Thickness(6, 3, 6, 3);
-                btn.Margin = i > 0 ? new Thickness(3, 0, 0, 0) : new Thickness(0);
-                AutomationProperties.SetName(btn, "AFK window size " + capturedSize.Name);
-                btn.Checked += (s, e) =>
+            var pill = BuildSegmentedPicker(
+                "AfkWindowSizeGroup",
+                _afkWindowSize,
+                AfkWindowSize.Options,
+                AfkWindowSize.Options.Select(o => o.Name).ToArray(),
+                null,
+                selected =>
                 {
-                    if (capturedSize == _afkWindowSize) return;
-                    _afkWindowSize = capturedSize;
+                    if (selected == _afkWindowSize) return;
+                    _afkWindowSize = selected;
                     _sizedAfkWindows.Clear();
                     _resizeRetryAfter.Clear();
-                    detailText.Text = capturedSize.ToString();
-                    if (_statusAfkSizeText != null) _statusAfkSizeText.Text = "AFK Size: " + capturedSize.Name;
+                    detailText.Text = selected.ToString();
+                    if (_statusAfkSizeText != null) _statusAfkSizeText.Text = "AFK Size: " + selected.Name;
                     SaveStringSetting(AfkWindowSizeSetting, _afkWindowSize.Name);
                     AwaitUi(RefreshAsync(allowAutoActions: false));
-                };
-                Grid.SetColumn(btn, i);
-                grid.Children.Add(btn);
-            }
+                },
+                minHeight: 26,
+                fontSize: 12,
+                itemPadding: new Thickness(6, 3, 6, 3));
+            pill.Padding = new Thickness(3);
 
-            pill.Child = grid;
             outer.Children.Add(pill);
             outer.Children.Add(detailText);
             return outer;
@@ -283,7 +260,7 @@ namespace RoMulti
             countPill.Child = _sidebarCountText;
             headerLeft.Children.Add(countPill);
 
-            var restoreAllBtn = CreateCompactButton("Wake All", BgElevated, TextSecondary, BorderSubtle);
+            var restoreAllBtn = CreateButton("Wake All", BgElevated, TextSecondary, BorderSubtle);
             restoreAllBtn.Padding = new Thickness(9, 3, 9, 3);
             restoreAllBtn.FontSize = 11.5;
             restoreAllBtn.ToolTip = "Restore minimized Roblox windows behind RoMulti so all live previews stay active";
@@ -380,14 +357,14 @@ namespace RoMulti
 
             _stageActionsPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            _stageControlBtn = CreateCompactButton("Control", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue);
-            _stageControlBtn.FontWeight = FontWeights.SemiBold;
-            _stageControlBtn.Margin = new Thickness(0, 0, 6, 0);
-            _stageControlBtn.ToolTip = "Focus this docked Roblox window so keyboard (WASD) and mouse control it live";
-            _stageControlBtn.Click += (s, e) => FocusDockedStage();
-            _stageActionsPanel.Children.Add(_stageControlBtn);
+            var stageControlBtn = CreateButton("Control", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue);
+            stageControlBtn.FontWeight = FontWeights.SemiBold;
+            stageControlBtn.Margin = new Thickness(0, 0, 6, 0);
+            stageControlBtn.ToolTip = "Focus this docked Roblox window so keyboard (WASD) and mouse control it live";
+            stageControlBtn.Click += (s, e) => FocusDockedStage();
+            _stageActionsPanel.Children.Add(stageControlBtn);
 
-            _stageRoleBtn = CreateCompactButton("Set AFK", TealBg, TealAccent, TealAccent);
+            _stageRoleBtn = CreateButton("Set AFK", TealBg, TealAccent, TealAccent);
             _stageRoleBtn.Margin = new Thickness(0, 0, 6, 0);
             _stageRoleBtn.ToolTip = "Toggle between Main and AFK Saver for the active account";
             _stageRoleBtn.Click += (s, e) =>
@@ -396,37 +373,37 @@ namespace RoMulti
             };
             _stageActionsPanel.Children.Add(_stageRoleBtn);
 
-            _stageRenameBtn = CreateCompactButton("Rename", BgElevated, TextPrimary, BorderSubtle);
-            _stageRenameBtn.Margin = new Thickness(0, 0, 6, 0);
-            _stageRenameBtn.ToolTip = "Rename this Roblox account";
-            _stageRenameBtn.Click += (s, e) =>
+            var stageRenameBtn = CreateButton("Rename", BgElevated, TextPrimary, BorderSubtle);
+            stageRenameBtn.Margin = new Thickness(0, 0, 6, 0);
+            stageRenameBtn.ToolTip = "Rename this Roblox account";
+            stageRenameBtn.Click += (s, e) =>
             {
                 if (_dockedPid > 0) RenameInstanceByPid(_dockedPid);
             };
-            _stageActionsPanel.Children.Add(_stageRenameBtn);
+            _stageActionsPanel.Children.Add(stageRenameBtn);
 
-            _stagePopOutBtn = CreateCompactButton("Pop Out", BgElevated, TextPrimary, BorderSubtle);
+            _stagePopOutBtn = CreateButton("Pop Out", BgElevated, TextPrimary, BorderSubtle);
             _stagePopOutBtn.Margin = new Thickness(0, 0, 6, 0);
             _stagePopOutBtn.ToolTip = "Undock and jump to this Roblox window on your desktop";
             _stagePopOutBtn.Click += (s, e) => PopOutDockedStage();
             _stageActionsPanel.Children.Add(_stagePopOutBtn);
 
-            _stageReleaseBtn = CreateCompactButton("Release", StatusAmberBg, StatusAmber, StatusAmber);
-            _stageReleaseBtn.Margin = new Thickness(0, 0, 6, 0);
-            _stageReleaseBtn.ToolTip = "Undock and restore this Roblox window to its original desktop position (Esc)";
-            _stageReleaseBtn.Click += (s, e) => ReleaseDockedStage(restoreBounds: true);
-            _stageActionsPanel.Children.Add(_stageReleaseBtn);
+            var stageReleaseBtn = CreateButton("Release", StatusAmberBg, StatusAmber, StatusAmber);
+            stageReleaseBtn.Margin = new Thickness(0, 0, 6, 0);
+            stageReleaseBtn.ToolTip = "Undock and restore this Roblox window to its original desktop position (Esc)";
+            stageReleaseBtn.Click += (s, e) => ReleaseDockedStage(restoreBounds: true);
+            _stageActionsPanel.Children.Add(stageReleaseBtn);
 
-            _stageCloseBtn = CreateCompactButton("Close", StatusRedBg, StatusRed, StatusRed);
-            _stageCloseBtn.ToolTip = "Close / kill this Roblox instance (hold Shift to skip confirmation)";
-            _stageCloseBtn.Click += (s, e) =>
+            var stageCloseBtn = CreateButton("Close", StatusRedBg, StatusRed, StatusRed);
+            stageCloseBtn.ToolTip = "Close / kill this Roblox instance (hold Shift to skip confirmation)";
+            stageCloseBtn.Click += (s, e) =>
             {
                 if (_dockedPid <= 0) return;
                 bool skipConfirm = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
                 string label = _tiles.ContainsKey(_dockedHwnd) ? _tiles[_dockedHwnd].Label : ("PID " + _dockedPid);
                 AwaitUi(CloseOrKillInstanceAsync(_dockedPid, _dockedHwnd, label, skipConfirm));
             };
-            _stageActionsPanel.Children.Add(_stageCloseBtn);
+            _stageActionsPanel.Children.Add(stageCloseBtn);
 
             var stageTop = MakeHeaderGrid(stageInfo, _stageActionsPanel, new Thickness(2, 0, 2, 10));
             Grid.SetRow(stageTop, 0);
@@ -488,7 +465,7 @@ namespace RoMulti
             };
             _stageEmptyOverlay.Children.Add(_stageEmptySub);
 
-            _stageEmptyLaunchBtn = CreateActionButton("+ Launch Roblox", ActionBlue, Brushes.White, ActionBlue);
+            _stageEmptyLaunchBtn = CreateButton("+ Launch Roblox", ActionBlue, Brushes.White, ActionBlue, primary: true);
             _stageEmptyLaunchBtn.HorizontalAlignment = HorizontalAlignment.Center;
             _stageEmptyLaunchBtn.Padding = new Thickness(18, 8, 18, 8);
             _stageEmptyLaunchBtn.Click += (s, e) =>
@@ -729,7 +706,7 @@ namespace RoMulti
                 StrokeLineJoin = PenLineJoin.Round,
                 Fill = Brushes.Transparent
             };
-            tile.MuteButton = CreateCompactButton("", BgCanvas, TextSecondary, BorderSubtle);
+            tile.MuteButton = CreateButton("", BgCanvas, TextSecondary, BorderSubtle);
             tile.MuteButton.Content = tile.MuteIcon;
             tile.MuteButton.Padding = new Thickness(5, 2, 5, 2);
             tile.MuteButton.Margin = new Thickness(0, 0, 4, 0);
@@ -740,30 +717,30 @@ namespace RoMulti
             };
             cardActions.Children.Add(tile.MuteButton);
 
-            tile.PopOutButton = CreateCompactButton("↗", BgCanvas, TextSecondary, BorderSubtle);
-            tile.PopOutButton.Padding = new Thickness(6, 1, 6, 1);
-            tile.PopOutButton.Margin = new Thickness(0, 0, 4, 0);
-            tile.PopOutButton.FontSize = 11;
-            tile.PopOutButton.ToolTip = "Jump to this Roblox window on desktop without docking";
-            tile.PopOutButton.Click += (s, e) =>
+            var popOutButton = CreateButton("↗", BgCanvas, TextSecondary, BorderSubtle);
+            popOutButton.Padding = new Thickness(6, 1, 6, 1);
+            popOutButton.Margin = new Thickness(0, 0, 4, 0);
+            popOutButton.FontSize = 11;
+            popOutButton.ToolTip = "Jump to this Roblox window on desktop without docking";
+            popOutButton.Click += (s, e) =>
             {
                 e.Handled = true;
                 JumpToWindowOnDesktop(tile);
             };
-            cardActions.Children.Add(tile.PopOutButton);
+            cardActions.Children.Add(popOutButton);
 
-            tile.CloseButton = CreateCompactButton("✕", StatusRedBg, StatusRed, StatusRed);
-            tile.CloseButton.Padding = new Thickness(6, 1, 6, 1);
-            tile.CloseButton.FontSize = 10.5;
-            tile.CloseButton.FontWeight = FontWeights.SemiBold;
-            tile.CloseButton.ToolTip = "Close / kill this Roblox instance (hold Shift to skip confirmation)";
-            tile.CloseButton.Click += (s, e) =>
+            var closeButton = CreateButton("✕", StatusRedBg, StatusRed, StatusRed);
+            closeButton.Padding = new Thickness(6, 1, 6, 1);
+            closeButton.FontSize = 10.5;
+            closeButton.FontWeight = FontWeights.SemiBold;
+            closeButton.ToolTip = "Close / kill this Roblox instance (hold Shift to skip confirmation)";
+            closeButton.Click += (s, e) =>
             {
                 e.Handled = true;
                 bool skipConfirm = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
                 AwaitUi(CloseOrKillInstanceAsync(tile.ProcessId, tile.Handle, tile.Label, skipConfirm));
             };
-            cardActions.Children.Add(tile.CloseButton);
+            cardActions.Children.Add(closeButton);
 
             Grid.SetColumn(cardActions, 1);
             foot.Children.Add(cardActions);
@@ -809,40 +786,15 @@ namespace RoMulti
             }
 
             if (tile.IsDisconnected && !isControlling)
-            {
-                tile.RoleBadgeText.Text = "DC";
-                tile.RoleBadgeText.Foreground = StatusRed;
-                tile.RoleBadge.Background = StatusRedBg;
-                tile.RoleBadge.BorderBrush = StatusRed;
-            }
+                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "DC", StatusRedBg, StatusRed, StatusRed);
             else if (isControlling)
-            {
-                tile.RoleBadgeText.Text = "LIVE";
-                tile.RoleBadgeText.Foreground = StatusGreen;
-                tile.RoleBadge.Background = StatusGreenBg;
-                tile.RoleBadge.BorderBrush = StatusGreen;
-            }
+                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "LIVE", StatusGreenBg, StatusGreen, StatusGreen);
             else if (isSelected)
-            {
-                tile.RoleBadgeText.Text = "DOCKED";
-                tile.RoleBadgeText.Foreground = AccentBlue;
-                tile.RoleBadge.Background = AccentBlueBg;
-                tile.RoleBadge.BorderBrush = AccentBlue;
-            }
+                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "DOCKED", AccentBlueBg, AccentBlue, AccentBlue);
             else if (tile.Role == InstanceRole.AfkSaver)
-            {
-                tile.RoleBadgeText.Text = "AFK";
-                tile.RoleBadgeText.Foreground = TealAccent;
-                tile.RoleBadge.Background = TealBg;
-                tile.RoleBadge.BorderBrush = TealAccent;
-            }
+                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "AFK", TealBg, TealAccent, TealAccent);
             else
-            {
-                tile.RoleBadgeText.Text = "MAIN";
-                tile.RoleBadgeText.Foreground = AccentBlue;
-                tile.RoleBadge.Background = AccentBlueBg;
-                tile.RoleBadge.BorderBrush = AccentBlue;
-            }
+                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "MAIN", AccentBlueBg, AccentBlue, AccentBlue);
 
             if (tile.IsMinimized)
             {
@@ -978,16 +930,6 @@ namespace RoMulti
                 Margin = new Thickness(2, 0, 2, 5)
             });
 
-            var pill = new Border
-            {
-                Background = BgCanvas,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(2)
-            };
-
-            var grid = new Grid();
             string[] modes = { "Normal", "720p", "Fullscreen" };
             string[] tips =
             {
@@ -995,33 +937,24 @@ namespace RoMulti
                 "Restore Roblox at crisp 1280×720 windowed (cuts GPU load >50% vs 1080p for low-end PCs)",
                 "Restore Roblox maximized to fill the whole screen (Fullscreen)"
             };
-            for (int i = 0; i < modes.Length; i++)
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            for (int i = 0; i < modes.Length; i++)
-            {
-                string mode = modes[i];
-                var btn = CreateSegmentOption(mode, "MainRestoreModeGroup", _mainRestoreMode == mode);
-                btn.MinWidth = 0;
-                btn.MinHeight = 25;
-                btn.FontSize = 11;
-                btn.Padding = new Thickness(4, 2, 4, 2);
-                btn.Margin = i > 0 ? new Thickness(2, 0, 0, 0) : new Thickness(0);
-                btn.ToolTip = tips[i];
-                btn.Checked += (s, e) =>
+            stack.Children.Add(BuildSegmentedPicker(
+                "MainRestoreModeGroup",
+                _mainRestoreMode,
+                modes,
+                modes,
+                tips,
+                mode =>
                 {
                     if (_mainRestoreMode == mode) return;
                     _mainRestoreMode = mode;
                     SaveStringSetting("MainWindowRestoreMode", mode);
                     UpdatePopOutButtonTooltip();
                     Log("INFO", "Main / Pop Out mode set to " + mode + ".");
-                };
-                Grid.SetColumn(btn, i);
-                grid.Children.Add(btn);
-            }
+                },
+                minHeight: 25,
+                fontSize: 11,
+                itemPadding: new Thickness(4, 2, 4, 2)));
 
-            pill.Child = grid;
-            stack.Children.Add(pill);
             box.Child = stack;
             return box;
         }
@@ -1400,12 +1333,6 @@ namespace RoMulti
             QueueThumbnailPositionRefresh();
         }
 
-        private void CleanupWindowsOverview()
-        {
-            ReleaseDockedStage(restoreBounds: true);
-            UnregisterAllTileThumbnails();
-        }
-
         private void UpdateStageToolbarState()
         {
             if (_stageStatePill == null) return;
@@ -1425,10 +1352,11 @@ namespace RoMulti
 
             if (!hasDocked)
             {
-                _stageStateText.Text = _tiles.Count > 0 ? "SELECT A WINDOW" : "READY";
-                _stageStateText.Foreground = _tiles.Count > 0 ? AccentBlue : TextSecondary;
-                _stageStatePill.Background = _tiles.Count > 0 ? AccentBlueBg : BgElevated;
-                _stageStatePill.BorderBrush = _tiles.Count > 0 ? AccentBlue : BorderSubtle;
+                SetPillStyle(_stageStatePill, _stageStateText,
+                    _tiles.Count > 0 ? "SELECT A WINDOW" : "READY",
+                    _tiles.Count > 0 ? AccentBlueBg : BgElevated,
+                    _tiles.Count > 0 ? AccentBlue : TextSecondary,
+                    _tiles.Count > 0 ? AccentBlue : BorderSubtle);
                 _stageTitleText.Text = _tiles.Count > 0
                     ? "Choose an account on the left to control it live"
                     : "Waiting for a Roblox game window";
@@ -1438,38 +1366,18 @@ namespace RoMulti
 
             bool isFocused = NativeMethods.GetForegroundWindow() == _dockedHwnd;
             if (isFocused)
-            {
-                _stageStateText.Text = "● LIVE CONTROL";
-                _stageStateText.Foreground = StatusGreen;
-                _stageStatePill.Background = StatusGreenBg;
-                _stageStatePill.BorderBrush = StatusGreen;
-            }
+                SetPillStyle(_stageStatePill, _stageStateText, "● LIVE CONTROL", StatusGreenBg, StatusGreen, StatusGreen);
             else
-            {
-                _stageStateText.Text = "● LIVE PREVIEW · CLICK STAGE";
-                _stageStateText.Foreground = AccentBlue;
-                _stageStatePill.Background = AccentBlueBg;
-                _stageStatePill.BorderBrush = AccentBlue;
-            }
+                SetPillStyle(_stageStatePill, _stageStateText, "● LIVE PREVIEW · CLICK STAGE", AccentBlueBg, AccentBlue, AccentBlue);
 
             WindowTile tile;
             if (_tiles.TryGetValue(_dockedHwnd, out tile))
             {
                 _stageTitleText.Text = tile.Label + "  (" + (tile.Role == InstanceRole.AfkSaver ? "AFK Saver" : "Main") + ")";
                 if (tile.Role == InstanceRole.AfkSaver)
-                {
-                    _stageRoleBtn.Content = "Set Main";
-                    _stageRoleBtn.Background = AccentBlueBg;
-                    _stageRoleBtn.Foreground = AccentBlue;
-                    _stageRoleBtn.BorderBrush = AccentBlue;
-                }
+                    SetButtonStyle(_stageRoleBtn, "Set Main", AccentBlueBg, AccentBlue, AccentBlue);
                 else
-                {
-                    _stageRoleBtn.Content = "Set AFK";
-                    _stageRoleBtn.Background = TealBg;
-                    _stageRoleBtn.Foreground = TealAccent;
-                    _stageRoleBtn.BorderBrush = TealAccent;
-                }
+                    SetButtonStyle(_stageRoleBtn, "Set AFK", TealBg, TealAccent, TealAccent);
             }
         }
 
@@ -1583,7 +1491,7 @@ namespace RoMulti
                     slotClient.Right -= 1;
                     slotClient.Bottom -= 1;
 
-                    var placement = WindowStageLayout.ComputeClippedThumbnail(slotClient, sidebarViewport, srcSize, false);
+                    var placement = WindowStageLayout.ComputeClippedThumbnail(slotClient, sidebarViewport, srcSize);
                     ApplyThumbnailPlacement(tile.Thumbnail, placement, true, ref tile.LastPlacement);
                 }
             }
@@ -1599,7 +1507,7 @@ namespace RoMulti
                     stageClient.Top += 1;
                     stageClient.Right -= 1;
                     stageClient.Bottom -= 1;
-                    var placement = WindowStageLayout.ComputeClippedThumbnail(stageClient, stageClient, srcSize, false);
+                    var placement = WindowStageLayout.ComputeClippedThumbnail(stageClient, stageClient, srcSize);
                     ApplyThumbnailPlacement(_stageThumbnail, placement, false, ref _stageThumbnailPlacement);
                 }
                 else

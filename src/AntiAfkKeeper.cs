@@ -135,6 +135,27 @@ namespace RoMulti
                 return result;
             }
 
+            bool anyEligible = false;
+            foreach (var candidate in targetInstances)
+            {
+                if (candidate == null || candidate.IsDisconnected ||
+                    candidate.AntiAfkModeOverride == InstanceAntiAfkMode.Off ||
+                    (!allowMainRole && candidate.Role != InstanceRole.AfkSaver)) continue;
+                uint candidateOwner;
+                if (candidate.WindowHandle != IntPtr.Zero &&
+                    NativeMethods.GetWindowThreadProcessId(candidate.WindowHandle, out candidateOwner) != 0 &&
+                    candidateOwner == (uint)candidate.ProcessId)
+                {
+                    anyEligible = true;
+                    break;
+                }
+            }
+            if (!anyEligible)
+            {
+                result.Summary = "No eligible Roblox windows to pulse.";
+                return result;
+            }
+
             IntPtr expectedForeground = NativeMethods.GetForegroundWindow();
             uint originalOwner;
             if (expectedForeground == IntPtr.Zero ||
@@ -145,14 +166,34 @@ namespace RoMulti
                 return result;
             }
 
+            using (var activity = new PhysicalInputMonitor())
+            {
+                if (!activity.IsAvailable)
+                {
+                    result.InputFailedCount++;
+                    result.Summary = "Anti-AFK skipped because Windows input monitoring is unavailable.";
+                    return result;
+                }
+
+                return ExecutePulseCore(targetInstances, mode, allowMainRole, cancellation,
+                    activity, expectedForeground, originalOwner, result);
+            }
+        }
+
+        private static AntiAfkPulseResult ExecutePulseCore(
+            IList<RobloxInstanceInfo> targetInstances, AntiAfkMode mode, bool allowMainRole,
+            CancellationToken cancellation, PhysicalInputMonitor activity,
+            IntPtr expectedForeground, uint originalOwner, AntiAfkPulseResult result)
+        {
             foreach (var inst in targetInstances)
             {
-                if (cancellation.IsCancellationRequested || NativeMethods.GetForegroundWindow() != expectedForeground)
+                if (cancellation.IsCancellationRequested || activity.HasPhysicalInput() ||
+                    NativeMethods.GetForegroundWindow() != expectedForeground)
                 {
                     result.Interrupted = true;
                     break;
                 }
-                if (inst == null || inst.AntiAfkModeOverride == InstanceAntiAfkMode.Off ||
+                if (inst == null || inst.IsDisconnected || inst.AntiAfkModeOverride == InstanceAntiAfkMode.Off ||
                     (!allowMainRole && inst.Role != InstanceRole.AfkSaver)) continue;
 
                 IntPtr hwnd = inst.WindowHandle;
@@ -161,31 +202,44 @@ namespace RoMulti
                     owner != (uint)inst.ProcessId) continue;
 
                 bool minimized = NativeMethods.IsIconic(hwnd);
-                uint lastInput = GetLastInputTimestamp();
                 NativeMethods.POINT cursor;
                 bool hadCursor = NativeMethods.GetCursorPos(out cursor);
+                Func<bool> canBorrow = () => !cancellation.IsCancellationRequested && !activity.HasPhysicalInput();
                 TraceFocus(inst.ProcessId, "borrow requested");
-                if (!EnsureWindowFocused(hwnd, expectedForeground))
+                if (!EnsureWindowFocused(hwnd, expectedForeground, canBorrow))
                 {
                     TraceFocus(inst.ProcessId, "borrow blocked");
-                    result.FocusFailedCount++;
-                    if (respectActiveUser && GetLastInputTimestamp() != lastInput)
+                    // Clean up if SW_RESTORE un-minimized the window or late activation landed right on abort.
+                    if (OwnsForeground(hwnd, inst.ProcessId) && expectedForeground != hwnd)
+                    {
+                        result.FocusRestoreFailed = !RestoreBorrowedFocus(hwnd, inst.ProcessId,
+                            expectedForeground, originalOwner, minimized);
+                    }
+                    if (minimized && !NativeMethods.IsIconic(hwnd) && !OwnsForeground(hwnd, inst.ProcessId) &&
+                        NativeMethods.GetWindowThreadProcessId(hwnd, out owner) != 0 && owner == (uint)inst.ProcessId)
+                    {
+                        NativeMethods.ShowWindowAsync(hwnd, NativeMethods.SW_SHOWMINNOACTIVE);
+                    }
+
+                    bool abortedByUserOrCancel = cancellation.IsCancellationRequested || activity.HasPhysicalInput() ||
+                        NativeMethods.GetForegroundWindow() != expectedForeground;
+                    if (abortedByUserOrCancel || result.FocusRestoreFailed)
                     {
                         result.Interrupted = true;
                         break;
                     }
+                    result.FocusFailedCount++;
                     continue;
                 }
 
                 TraceFocus(inst.ProcessId, "borrowed");
                 Func<bool> canContinue = () => !cancellation.IsCancellationRequested &&
-                    OwnsForeground(hwnd, inst.ProcessId);
+                    !activity.HasPhysicalInput() && OwnsForeground(hwnd, inst.ProcessId);
                 bool settled = false;
                 bool completed = false;
                 try
                 {
-                    settled = WaitForFocus(minimized ? 340 : RandInt(110, 155), canContinue) &&
-                        (!respectActiveUser || GetLastInputTimestamp() == lastInput);
+                    settled = WaitForFocus(minimized ? 340 : RandInt(110, 155), canContinue);
                     if (settled)
                     {
                         AntiAfkMode effectiveMode = inst.AntiAfkModeOverride == InstanceAntiAfkMode.ClickOnly
@@ -202,9 +256,8 @@ namespace RoMulti
                     // the foreground back after a different window has already taken it.
                     if (OwnsForeground(hwnd, inst.ProcessId))
                     {
-                        if (settled && canContinue() && hadCursor &&
-                            (completed || GetLastInputTimestamp() == lastInput))
-                            NativeMethods.SetCursorPos(cursor.X, cursor.Y);
+                        if (settled && canContinue() && hadCursor)
+                            MoveCursor(cursor);
                         if (expectedForeground != hwnd)
                         {
                             TraceFocus(inst.ProcessId, "return requested");
@@ -220,7 +273,7 @@ namespace RoMulti
                 if (completed) result.PulsedCount++;
                 if (result.FocusRestoreFailed || cancellation.IsCancellationRequested ||
                     NativeMethods.GetForegroundWindow() != expectedForeground || !settled ||
-                    (!completed && respectActiveUser && GetLastInputTimestamp() != lastInput))
+                    activity.HasPhysicalInput())
                 {
                     result.Interrupted = true;
                     break;
@@ -243,10 +296,14 @@ namespace RoMulti
                 NativeMethods.GetWindowThreadProcessId(hwnd, out owner) != 0 && owner == (uint)pid;
         }
 
-        private static uint GetLastInputTimestamp()
+        private static bool MoveCursor(NativeMethods.POINT point)
         {
-            var info = new NativeMethods.LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.LASTINPUTINFO)) };
-            return NativeMethods.GetLastInputInfo(ref info) ? info.dwTime : 0;
+            var bounds = System.Windows.Forms.SystemInformation.VirtualScreen;
+            if (!bounds.Contains(point.X, point.Y)) return false;
+            int x = (int)(((2L * (point.X - bounds.Left) + 1) * 32768) / bounds.Width);
+            int y = (int)(((2L * (point.Y - bounds.Top) + 1) * 32768) / bounds.Height);
+            const uint absoluteOnVirtualDesktop = 0x8000 | 0x4000;
+            return TrySend(CreateMouseInput(x, y, NativeMethods.MOUSEEVENTF_MOVE | absoluteOnVirtualDesktop));
         }
 
         private static bool WaitForFocus(int delay, Func<bool> canContinue)
@@ -291,26 +348,26 @@ namespace RoMulti
                 HoldKey(VK_SPACE, SCAN_SPACE, RandInt(80, 125), canContinue);
         }
 
-        private static bool EnsureWindowFocused(IntPtr target, IntPtr previous)
+        private static bool EnsureWindowFocused(IntPtr target, IntPtr previous, Func<bool> canBorrow)
         {
-            if (!NativeMethods.IsWindow(target)) return false;
+            if (!canBorrow() || !NativeMethods.IsWindow(target)) return false;
             if (NativeMethods.GetForegroundWindow() == target) return true;
             if (NativeMethods.GetForegroundWindow() != previous) return false;
 
             if (NativeMethods.IsIconic(target) &&
                 NativeMethods.ShowWindowAsync(target, NativeMethods.SW_RESTORE) &&
-                WaitForActivation(target, previous, 220)) return true;
+                WaitForActivation(target, previous, 220, canBorrow)) return true;
 
-            if (NativeMethods.GetForegroundWindow() != previous) return false;
+            if (!canBorrow() || NativeMethods.GetForegroundWindow() != previous) return false;
             NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY);
             bool requested = NativeMethods.SetForegroundWindow(target);
-            if (requested && WaitForActivation(target, previous, 260)) return true;
+            if (requested && WaitForActivation(target, previous, 260, canBorrow)) return true;
             if (NativeMethods.GetForegroundWindow() == target) return true;
-            if (NativeMethods.GetForegroundWindow() != previous) return false;
+            if (!canBorrow() || NativeMethods.GetForegroundWindow() != previous) return false;
 
             // Background foreground-lock handoff: briefly attach to foreground thread without sending fake keys.
-            TryActivateViaThreadAttach(target, previous);
-            return WaitForActivation(target, previous, 260);
+            TryActivateViaThreadAttach(target, previous, canBorrow);
+            return WaitForActivation(target, previous, 260, canBorrow);
         }
 
         private static bool RestoreBorrowedFocus(IntPtr borrowed, int borrowedPid, IntPtr original,
@@ -325,16 +382,12 @@ namespace RoMulti
 
             // First try direct explicit activation back to the original window.
             NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY);
-            if (NativeMethods.SetForegroundWindow(original) && WaitForActivation(original, borrowed, 220))
+            if (NativeMethods.SetForegroundWindow(original) && WaitForActivation(original, borrowed, 220, null))
                 return true;
 
             if (!OwnsForeground(borrowed, borrowedPid)) return true;
-            TryActivateViaThreadAttach(original, borrowed);
-            if (WaitForActivation(original, borrowed, 220)) return true;
-
-            // Post activation to the original window instead of waiting for another GUI thread.
-            if (NativeMethods.ShowWindowAsync(original, NativeMethods.SW_SHOW) &&
-                WaitForActivation(original, borrowed, 220)) return true;
+            TryActivateViaThreadAttach(original, borrowed, null);
+            if (WaitForActivation(original, borrowed, 220, null)) return true;
 
             // Windows chooses the next window when the borrowed window is minimized.
             if (!OwnsForeground(borrowed, borrowedPid)) return true;
@@ -350,11 +403,12 @@ namespace RoMulti
             return returned;
         }
 
-        private static void TryActivateViaThreadAttach(IntPtr target, IntPtr expectedForeground)
+        private static void TryActivateViaThreadAttach(IntPtr target, IntPtr expectedForeground, Func<bool> canContinue)
         {
             NativeMethods.MSG msg;
             NativeMethods.PeekMessage(out msg, IntPtr.Zero, 0, 0, NativeMethods.PM_NOREMOVE);
 
+            if (canContinue != null && !canContinue()) return;
             IntPtr fg = NativeMethods.GetForegroundWindow();
             if (fg != expectedForeground) return;
 
@@ -373,8 +427,11 @@ namespace RoMulti
                 if (targetTid != 0 && targetTid != curTid && targetTid != fgTid)
                     attachedTarget = NativeMethods.AttachThreadInput(curTid, targetTid, true);
 
+                if ((canContinue != null && !canContinue()) || NativeMethods.GetForegroundWindow() != expectedForeground) return;
                 NativeMethods.BringWindowToTop(target);
-                NativeMethods.SetForegroundWindow(target);
+                IntPtr current = NativeMethods.GetForegroundWindow();
+                if ((canContinue == null || canContinue()) && (current == target || current == expectedForeground))
+                    NativeMethods.SetForegroundWindow(target);
             }
             finally
             {
@@ -383,7 +440,7 @@ namespace RoMulti
             }
         }
 
-        private static bool WaitForActivation(IntPtr target, IntPtr previous, int timeoutMs)
+        private static bool WaitForActivation(IntPtr target, IntPtr previous, int timeoutMs, Func<bool> canContinue)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             do
@@ -391,6 +448,7 @@ namespace RoMulti
                 IntPtr foreground = NativeMethods.GetForegroundWindow();
                 if (foreground == target) return true;
                 if (foreground != previous && foreground != IntPtr.Zero) return false;
+                if (canContinue != null && !canContinue()) return false;
                 Thread.Sleep(15);
             }
             while (clock.ElapsedMilliseconds < timeoutMs);
@@ -441,11 +499,11 @@ namespace RoMulti
                 X = rect.Left + (int)(width * 0.62) + RandInt(-8, 9),
                 Y = rect.Top + (int)(height * 0.46) + RandInt(-8, 9)
             };
-            if (!NativeMethods.SetCursorPos(point.X, point.Y) || !WaitForFocus(20, canContinue)) return false;
+            if (!MoveCursor(point) || !WaitForFocus(20, canContinue)) return false;
 
             NativeMethods.POINT actual;
-            if (!NativeMethods.GetCursorPos(out actual) || actual.X != point.X || actual.Y != point.Y ||
-                !IsUncoveredViewportPoint(hwnd, point)) return false;
+            if (!NativeMethods.GetCursorPos(out actual) || Math.Abs(actual.X - point.X) > 1 ||
+                Math.Abs(actual.Y - point.Y) > 1 || !IsUncoveredViewportPoint(hwnd, actual)) return false;
 
             return SendMousePair(
                 CreateMouseInput(0, 0, NativeMethods.MOUSEEVENTF_LEFTDOWN),
