@@ -4,12 +4,23 @@ tags:
   - romulti
   - changelog
   - releases
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # Changelog & Releases
 
 Kembali ke [[00 - RoMulti Home]] · Status aktif: [[01 - Current State]].
+
+## v1.5.0 (2026-12-13 — Working Branch `feat/extensions-system`)
+- **Native `.NET` Extensions System (`Extensions` Tab):**
+  - Tab baru `Extensions` di top bar (`Windows | Instances | Extensions`, terverifikasi bebas clipping di `MinWidth = 980px`) dengan layout master-detail menyatu dan dukungan live Dark/Light theme.
+  - Install add-on langsung dari **link GitHub** (repo URL, release tag URL, atau direct `.zip` asset dengan HTTPS host allowlist) maupun file `.zip` lokal, dilengkapi validasi `manifest.json`, proteksi zip-slip, batas 25 MB / 200 file, dan dialog konfirmasi trust.
+  - Loader DLL in-memory (`Assembly.Load(File.ReadAllBytes(...))`) sehingga **Uninstall** langsung menghapus seluruh folder add-on tanpa file-lock; **Update** mempertahankan `data/` dan menyediakan tombol 1-klik **Restart RoMulti** (`--wait-pid`) bila versi lama sempat dimuat di sesi tersebut.
+  - `IRoMultiHost` v1 dengan shared `ExtensionFocusLock`, `TryBorrowInstanceFocus` (dilindungi `IsDocked` + `PhysicalInputMonitor`), hook `AntiAfkInstanceFocused` di jendela fokus yang sama (tanpa *double flash*), serta `HasActiveBackgroundWork` agar klik `X` otomatis sembunyi ke System Tray saat add-on aktif.
+- **Standalone Clover Event Watcher Add-On (`D:\Roblox\Romulti\CloverEventWatcher` v1.0.0):**
+  - Dipisah bersih dari `EventDetector/Legacy-Windows` menjadi proyek add-on mandiri siap rilis GitHub (`CloverEventWatcher-1.0.0.zip`), tanpa menambah ketergantungan WinRT/OCR ke `RoMulti.exe` inti (~372 KB).
+  - Mempertahankan penuh WinRT 2-pass color-isolation OCR, DualAuto Kingdom/Jungle, 30+ rules Clover, Discord Rich Embed + screenshot, map-change / Clover Library alert, Smart Auto-Peek (via host `TryBorrowInstanceFocus`), `WakeChatOnAntiAfk` (via host `AntiAfkInstanceFocused`), serta tombol `Import Legacy Config...`.
+- **Verifikasi:** `RoMulti/test.ps1` **52/52 PASS**, `CloverEventWatcher/test.ps1` **7/7 PASS**, plus uji E2E load `CloverEventWatcher-1.0.0.zip` → render WPF `CloverView` → toggle Watcher → zero-lock Uninstall **PASS**.
 
 ## v1.4.1 (2026-12-12 — Current GitHub Release)
 - **Physical Input Guard & Fokus Anti-AFK:** `PhysicalInputMonitor` menjalankan hook `WH_KEYBOARD_LL`/`WH_MOUSE_LL` di thread message-pump khusus (`GetMessage`) agar input desktop & `SendInput` tidak pernah tersendat, mengabaikan `WM_KEYUP` & injected flags, hanya memasang hook jika ada target aktif non-DC, dan melaporkan kegagalan restore fokus dengan akurat.

@@ -4,21 +4,22 @@ tags:
   - romulti
   - current-state
   - status
-updated: 2026-12-12
+updated: 2026-12-13
 version_released: 1.4.1
-version_working: 1.4.1
+version_working: 1.5.0
 ---
 
 # Current State — RoMulti
 
 Kembali ke [[00 - RoMulti Home]].
 
-## Snapshot Status (2026-12-12)
+## Snapshot Status (2026-12-13)
 
-- **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `main`)
+- **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `feat/extensions-system`, ready to finish/merge)
+- **Standalone Add-On Repo:** `D:\Roblox\Romulti\CloverEventWatcher` (v1.0.0)
 - **Latest GitHub Release:** **`v1.4.1`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.4.1
-- **Working Tree:** Clean & released at **`v1.4.1`** (seluruh temuan audit v1.4.0 + 9 bug audit lanjutan + penyederhanaan codebase -322 LOC).
-- **Latest Local Build:** `build/RoMulti.exe` & `build/RoMulti-1.4.1-x64.zip` (0 error, 0 warning; `test.ps1` **40/40 PASS**).
+- **Working Tree:** **`v1.5.0`** (Sistem **Extensions** native `.NET` DLL in-process + tab `Extensions` + installer GitHub Release / `.zip` lokal + pemisahan standalone **Clover Event Watcher** v1.0.0).
+- **Latest Local Build:** `build/RoMulti.exe` (~372 KB, nol dep WinRT) & `build/RoMulti-1.5.0-x64.zip` (`test.ps1` **52/52 PASS**); `CloverEventWatcher/build/CloverEventWatcher-1.0.0.zip` (`test.ps1` **7/7 PASS** + E2E load/UI/uninstall PASS).
 
 ## Daftar File Source (`src/`)
 
@@ -40,6 +41,11 @@ Kembali ke [[00 - RoMulti Home]].
 | `MainWindow.cs` | Shell UI utama, top bar, popovers (`Games ▾`, `Anti-AFK ▾`, `Settings ▾`), tab `Instances` (+ kolom `CPU`), Global Hotkeys (`RegisterHotKey`), Crash/Disconnect detector, Performance Mode v2 orchestration, System Tray. |
 | `MainWindow.Theme.cs` | Palet Dark/Light live-bound, helper Registry, style global (`ToolTip`, slim `ScrollBar`, `ContextMenu`, `MenuItem`, themed `ComboBox`), switch/segment/card factory. |
 | `MainWindow.Windows.cs` | Tab `Windows`: sidebar live DWM thumbnail + CPU % + tombol Quick Mute/Unmute + badge merah `DC`, Live Interactive Stage, `Set Main / Pop Out mode` (`Normal \| 720p \| Fullscreen`), `SyncGamingDwmPauseState()`. |
+| `ExtensionApi.cs` | Kontrak publik `RoMulti.Extensions` (`apiVersion = 1`: `IRoMultiExtension`, `IRoMultiHost`, `ExtensionInstanceSnapshot`, `ExtensionThemePalette`, `ExtensionManifest`, `InstalledExtensionRecord`). |
+| `ExtensionInstaller.cs` | Validasi manifest, ekstraksi `.zip` anti zip-slip (batas 25 MB / 200 file), resolver GitHub Releases HTTPS allowlisted, atomic install/update (mempertahankan `data/`), dan uninstall bersih. |
+| `ExtensionManager.cs` | Loader DLL in-memory (`Assembly.Load(File.ReadAllBytes(...))`), `AssemblyResolve`, isolasi fault per add-on, eager `Initialize` / lazy `CreateView`, dan deteksi `PendingRestart`. |
+| `ExtensionHostContext.cs` | Implementasi `IRoMultiHost` + `ExtensionFocusLock` bersama `AntiAfkKeeper` dan `TryBorrowInstanceFocus` (dilindungi `IsDocked` & `PhysicalInputMonitor`). |
+| `MainWindow.Extensions.cs` | Tab `Extensions` (master-detail), modal Add via link GitHub / `.zip` lokal, konfirmasi trust, cek update, uninstall, dan restart handoff (`--wait-pid`). |
 
 ## Registry Keys (`HKCU\Software\RoMulti`)
 
