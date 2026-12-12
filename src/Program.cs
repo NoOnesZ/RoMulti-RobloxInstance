@@ -30,6 +30,17 @@ namespace RoMulti
             return false;
         }
 
+        internal static bool HasFlagArg(string[] args, string flag)
+        {
+            if (args == null || string.IsNullOrEmpty(flag)) return false;
+            foreach (string a in args)
+            {
+                if (string.Equals(a, flag, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
         private static void WaitForPreviousProcessIfRequested(string[] args)
         {
             int waitPid;
@@ -61,6 +72,23 @@ namespace RoMulti
             {
                 waitedForPrevious = true;
                 WaitForPreviousProcessIfRequested(args);
+            }
+
+            if (HasFlagArg(args, "--cleanup-old"))
+            {
+                try { AppUpdater.CleanupOldExecutable(Process.GetCurrentProcess().MainModule.FileName); }
+                catch { }
+            }
+            else
+            {
+                // Best-effort cleanup of any leftover .old binary from an earlier self-update
+                try
+                {
+                    string selfExe = Process.GetCurrentProcess().MainModule.FileName;
+                    if (System.IO.File.Exists(selfExe + ".old"))
+                        AppUpdater.CleanupOldExecutable(selfExe);
+                }
+                catch { }
             }
 
             Mutex mutex = null;
