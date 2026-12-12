@@ -143,6 +143,9 @@ namespace RoMulti
         private TextBlock _statusAntiAfkText;
         private Border _activityDrawer;
         private Button _activityToggleBtn;
+        private Button _optimizeRamBtn;
+        private bool _optimizingRam;
+        private int _optimizeRamFeedbackGen;
         private Button _statusUpdateBtn;
         private Button _checkUpdateBtn;
         private AppUpdateInfo _availableAppUpdate;
@@ -1419,7 +1422,12 @@ namespace RoMulti
 
             var trimNowBtn = CreateButton("Trim RAM", BgElevated, TealAccent, BorderSubtle);
             trimNowBtn.Margin = new Thickness(0, 0, 6, 0);
-            trimNowBtn.Click += (s, e) => AwaitUi(OptimizeRamNowAsync());
+            trimNowBtn.ToolTip = "Trim working set RAM of the selected account and all AFK Saver accounts";
+            trimNowBtn.Click += (s, e) =>
+            {
+                var selected = _instancesList.SelectedItem as RobloxInstanceInfo;
+                AwaitUi(OptimizeRamNowAsync(selected != null ? (int?)selected.ProcessId : null));
+            };
             btnRow.Children.Add(trimNowBtn);
 
             var focusBtn = CreateButton("Focus", BgElevated, TextPrimary, BorderSubtle);
@@ -1768,13 +1776,13 @@ namespace RoMulti
             _statusUpdateBtn.Click += (s, e) => AwaitUi(PromptAndApplyAppUpdateAsync(_availableAppUpdate));
             right.Children.Add(_statusUpdateBtn);
 
-            var optRamBtn = CreateButton("Optimize RAM", BgElevated, TealAccent, BorderSubtle);
-            optRamBtn.Padding = new Thickness(10, 2, 10, 2);
-            optRamBtn.Margin = new Thickness(0, 0, 6, 0);
-            optRamBtn.FontSize = 11.5;
-            optRamBtn.ToolTip = "Trim working set RAM of AFK Saver Roblox accounts and RoMulti immediately";
-            optRamBtn.Click += (s, e) => AwaitUi(OptimizeRamNowAsync());
-            right.Children.Add(optRamBtn);
+            _optimizeRamBtn = CreateButton("Optimize RAM", BgElevated, TealAccent, BorderSubtle);
+            _optimizeRamBtn.Padding = new Thickness(10, 2, 10, 2);
+            _optimizeRamBtn.Margin = new Thickness(0, 0, 6, 0);
+            _optimizeRamBtn.FontSize = 11.5;
+            _optimizeRamBtn.ToolTip = "Trim working set RAM of AFK Saver Roblox accounts (or Main when none are AFK) and RoMulti immediately";
+            _optimizeRamBtn.Click += (s, e) => AwaitUi(OptimizeRamNowAsync());
+            right.Children.Add(_optimizeRamBtn);
 
             _activityToggleBtn = CreateButton("Activity", BgElevated, TextSecondary, BorderSubtle);
             _activityToggleBtn.Padding = new Thickness(10, 2, 10, 2);
@@ -2215,14 +2223,13 @@ namespace RoMulti
 
         private bool IsBackgroundAfk(RobloxInstanceInfo inst, IntPtr foreground)
         {
-            return inst.Role == InstanceRole.AfkSaver && inst.Windows.Count > 0 &&
-                !inst.Windows.Any(window => window.Handle == foreground || window.Handle == _dockedHwnd);
+            return inst.Role == InstanceRole.AfkSaver &&
+                (foreground == IntPtr.Zero || !inst.Windows.Any(window => window.Handle == foreground));
         }
 
         private List<RobloxInstanceInfo> FindBackgroundAfkInstances(List<RobloxInstanceInfo> instances)
         {
-            IntPtr foreground = NativeMethods.GetForegroundWindow();
-            return instances.Where(inst => IsBackgroundAfk(inst, foreground)).ToList();
+            return AfkOptimizer.SelectRamTrimTargets(instances, NativeMethods.GetForegroundWindow(), isManual: false);
         }
 
         private async Task UpdatePerformancePrioritiesAsync(List<RobloxInstanceInfo> scanned, bool enabled)
@@ -2924,7 +2931,7 @@ namespace RoMulti
                 PersistInstanceSession();
                 if (newRole == InstanceRole.AfkSaver)
                     RestorePerformancePriority(pid);
-                await ApplyInstanceProfileAsync(target, newRole);
+                await ApplyInstanceProfileAsync(target, newRole, trim: newRole == InstanceRole.AfkSaver);
                 if (_closed) return;
 
                 if (newRole == InstanceRole.Main)
@@ -2972,56 +2979,126 @@ namespace RoMulti
             }
         }
 
-        private async Task OptimizeRamNowAsync()
+        private async Task OptimizeRamNowAsync(int? preferredPid = null)
         {
-            var afkTargets = FindBackgroundAfkInstances(_latestScan);
+            if (_closed || _optimizingRam) return;
+            _optimizingRam = true;
+            int feedbackGen = ++_optimizeRamFeedbackGen;
 
-            double totalBefore = 0;
-            double totalAfter = 0;
-            int okCount = 0;
-
-            foreach (var inst in afkTargets)
+            if (_optimizeRamBtn != null)
             {
-                double b = 0, a = 0;
-                string err = null;
-                bool ok = await Task.Run(() => AfkOptimizer.TrimWorkingSet(inst.ProcessId, out b, out a, out err));
+                _optimizeRamBtn.IsEnabled = false;
+                SetButtonStyle(_optimizeRamBtn, "Optimizing...", BgElevated, TextSecondary, BorderSubtle);
+            }
+
+            try
+            {
+                var targets = AfkOptimizer.SelectRamTrimTargets(
+                    _latestScan,
+                    NativeMethods.GetForegroundWindow(),
+                    isManual: true,
+                    preferredPid: preferredPid);
+
+                double totalBefore = 0;
+                double totalAfter = 0;
+                int okCount = 0;
+                int failCount = 0;
+                string lastError = null;
+
+                foreach (var inst in targets)
+                {
+                    double b = 0, a = 0;
+                    string err = null;
+                    bool ok = await Task.Run(() => AfkOptimizer.TrimWorkingSet(inst.ProcessId, out b, out a, out err));
+                    if (_closed) return;
+                    if (ok)
+                    {
+                        okCount++;
+                        totalBefore += b;
+                        totalAfter += a;
+                    }
+                    else
+                    {
+                        failCount++;
+                        lastError = err;
+                        if (!string.IsNullOrEmpty(err))
+                            Log("WARN", err);
+                    }
+                }
+
+                _engine.ReleaseScanBuffer();
+                double selfBefore = 0, selfAfter = 0;
+                string selfErr;
+                int myPid = Process.GetCurrentProcess().Id;
+                await Task.Run(() =>
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    AfkOptimizer.TrimWorkingSet(myPid, out selfBefore, out selfAfter, out selfErr);
+                });
                 if (_closed) return;
-                if (ok)
+
+                double freedRoblox = Math.Max(0, totalBefore - totalAfter);
+                double freedSelf = Math.Max(0, selfBefore - selfAfter);
+
+                string btnLabel;
+                System.Windows.Media.Brush btnBg = StatusGreenBg;
+                System.Windows.Media.Brush btnFg = StatusGreen;
+                System.Windows.Media.Brush btnBorder = StatusGreen;
+
+                if (okCount > 0)
                 {
-                    okCount++;
-                    totalBefore += b;
-                    totalAfter += a;
+                    string freedText = freedRoblox >= 1024.0
+                        ? string.Format("{0:0.0} GB", freedRoblox / 1024.0)
+                        : string.Format("{0:0} MB", freedRoblox);
+                    Log("OK", string.Format(
+                        "Optimized RAM: freed ~{0} from {1} Roblox account(s) ({2:0} → {3:0} MB) + ~{4:0} MB from RoMulti.",
+                        freedText, okCount, totalBefore, totalAfter, freedSelf));
+                    btnLabel = freedRoblox >= 1.0 ? ("Freed ~" + freedText + " ✓") : ("Trimmed (" + okCount + ") ✓");
                 }
-                else if (!string.IsNullOrEmpty(err))
+                else if (failCount > 0)
                 {
-                    Log("WARN", err);
+                    btnLabel = "Trim Failed";
+                    btnBg = StatusAmberBg;
+                    btnFg = StatusAmber;
+                    btnBorder = StatusAmber;
+                    if (!string.IsNullOrEmpty(lastError))
+                        Log("WARN", "RAM optimize failed: " + lastError);
+                }
+                else
+                {
+                    Log("OK", string.Format(
+                        "Optimized RoMulti RAM (~{0:0} MB freed). Launch Roblox to trim game RAM too.",
+                        freedSelf));
+                    btnLabel = freedSelf >= 1.0 ? string.Format("RoMulti -{0:0} MB ✓", freedSelf) : "RAM OK ✓";
+                }
+
+                await RefreshAsync(allowAutoActions: false);
+                if (_closed) return;
+
+                if (_optimizeRamBtn != null && _optimizeRamFeedbackGen == feedbackGen)
+                {
+                    SetButtonStyle(_optimizeRamBtn, btnLabel, btnBg, btnFg, btnBorder);
+                    _optimizeRamBtn.IsEnabled = true;
+                    AwaitUi(ResetOptimizeRamButtonLaterAsync(feedbackGen));
                 }
             }
-
-            _engine.ReleaseScanBuffer();
-            double selfBefore = 0, selfAfter = 0;
-            string selfErr;
-            int myPid = Process.GetCurrentProcess().Id;
-            await Task.Run(() => AfkOptimizer.TrimWorkingSet(myPid, out selfBefore, out selfAfter, out selfErr));
-            if (_closed) return;
-
-            double freedAfk = Math.Max(0, totalBefore - totalAfter);
-            double freedSelf = Math.Max(0, selfBefore - selfAfter);
-
-            if (okCount > 0)
+            finally
             {
-                Log("OK", string.Format(
-                    "Optimized RAM: freed ~{0:0} MB from {1} AFK account(s) + ~{2:0} MB from RoMulti.",
-                    freedAfk, okCount, freedSelf));
+                _optimizingRam = false;
+                if (!_closed && _optimizeRamBtn != null && !_optimizeRamBtn.IsEnabled)
+                {
+                    SetButtonStyle(_optimizeRamBtn, "Optimize RAM", BgElevated, TealAccent, BorderSubtle);
+                    _optimizeRamBtn.IsEnabled = true;
+                }
             }
-            else
-            {
-                Log("OK", string.Format(
-                    "Optimized RoMulti RAM (~{0:0} MB freed). Tag accounts as AFK Saver to trim Roblox RAM too.",
-                    freedSelf));
-            }
+        }
 
-            await RefreshAsync(allowAutoActions: false);
+        private async Task ResetOptimizeRamButtonLaterAsync(int expectedGen)
+        {
+            await Task.Delay(4000);
+            if (_closed || _optimizingRam || _optimizeRamFeedbackGen != expectedGen || _optimizeRamBtn == null) return;
+            SetButtonStyle(_optimizeRamBtn, "Optimize RAM", BgElevated, TealAccent, BorderSubtle);
         }
 
         private async Task UnlockAllAsync()

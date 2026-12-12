@@ -56,6 +56,70 @@ namespace RoMulti
             return availableGb < 2.0 || loadPercent >= 80;
         }
 
+        internal static List<RobloxInstanceInfo> SelectRamTrimTargets(
+            IEnumerable<RobloxInstanceInfo> instances,
+            IntPtr foregroundHwnd,
+            bool isManual,
+            int? preferredPid = null)
+        {
+            var targets = new List<RobloxInstanceInfo>();
+            if (instances == null) return targets;
+
+            var list = new List<RobloxInstanceInfo>();
+            foreach (var inst in instances)
+            {
+                if (inst != null) list.Add(inst);
+            }
+            if (list.Count == 0) return targets;
+
+            if (!isManual)
+            {
+                foreach (var inst in list)
+                {
+                    if (inst.Role != InstanceRole.AfkSaver) continue;
+                    if (HasForegroundWindow(inst, foregroundHwnd)) continue;
+                    targets.Add(inst);
+                }
+                return targets;
+            }
+
+            // Manual Optimize RAM / Trim RAM: always include every AFK Saver (including docked/minimized),
+            // plus any explicitly selected PID from the Instances tab.
+            var added = new HashSet<int>();
+            foreach (var inst in list)
+            {
+                if (inst.Role == InstanceRole.AfkSaver || (preferredPid.HasValue && inst.ProcessId == preferredPid.Value))
+                {
+                    if (added.Add(inst.ProcessId))
+                        targets.Add(inst);
+                }
+            }
+
+            // If no AFK Saver accounts exist and no specific account was chosen, trim non-foreground Main accounts
+            // so manual "Optimize RAM" still works for single-account / Main-only setups.
+            if (targets.Count == 0 && !preferredPid.HasValue)
+            {
+                foreach (var inst in list)
+                {
+                    if (HasForegroundWindow(inst, foregroundHwnd)) continue;
+                    if (added.Add(inst.ProcessId))
+                        targets.Add(inst);
+                }
+            }
+
+            return targets;
+        }
+
+        private static bool HasForegroundWindow(RobloxInstanceInfo inst, IntPtr foregroundHwnd)
+        {
+            if (foregroundHwnd == IntPtr.Zero || inst == null || inst.Windows == null) return false;
+            for (int i = 0; i < inst.Windows.Count; i++)
+            {
+                if (inst.Windows[i].Handle == foregroundHwnd) return true;
+            }
+            return false;
+        }
+
         internal static string BuildHighPerformanceGpuValue(string existing)
         {
             if (string.IsNullOrWhiteSpace(existing))
@@ -233,7 +297,15 @@ namespace RoMulti
                 bool ok = NativeMethods.EmptyWorkingSet(hProc);
                 if (!ok)
                 {
-                    error = "EmptyWorkingSet failed for PID " + pid + " (Win32 error " + Marshal.GetLastWin32Error() + ").";
+                    var flushSize = new UIntPtr(ulong.MaxValue);
+                    ok = NativeMethods.SetProcessWorkingSetSizeEx(hProc, flushSize, flushSize, 0);
+                }
+                if (!ok)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    error = err == 5
+                        ? "Access denied trimming PID " + pid + " (try Run as Admin)."
+                        : "Working set trim failed for PID " + pid + " (Win32 error " + err + ").";
                     return false;
                 }
 
