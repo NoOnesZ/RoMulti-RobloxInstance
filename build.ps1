@@ -25,10 +25,14 @@ $refs = @(
     "/r:$framework\System.Xaml.dll",
     "/r:$framework\System.Windows.Forms.dll",
     "/r:$framework\System.Drawing.dll",
-    "/r:$framework\System.Core.dll"
+    "/r:$framework\System.Core.dll",
+    "/r:$framework\System.Net.Http.dll",
+    "/r:$framework\System.Web.Extensions.dll",
+    "/r:$framework\System.IO.Compression.dll",
+    "/r:$framework\System.IO.Compression.FileSystem.dll"
 )
 
-$sources = @("AssemblyInfo", "NativeMethods", "Models", "InstanceSessionStore", "GameBookmarkStore", "RobloxGraphicsSettings", "RobloxLogWatcher", "WindowStageLayout", "AfkOptimizer", "AntiAfkKeeper", "PhysicalInputMonitor", "RobloxHandleEngine", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "Program") |
+$sources = @("AssemblyInfo", "NativeMethods", "Models", "ExtensionApi", "InstanceSessionStore", "GameBookmarkStore", "RobloxGraphicsSettings", "RobloxLogWatcher", "WindowStageLayout", "AfkOptimizer", "AntiAfkKeeper", "PhysicalInputMonitor", "RobloxHandleEngine", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "Program") |
     ForEach-Object { Join-Path $root "src\$_.cs" }
 
 $cscArgs = @(
