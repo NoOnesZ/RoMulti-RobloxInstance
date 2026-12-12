@@ -14,10 +14,7 @@ namespace RoMulti
         public const string SingletonEventToken = "ROBLOX_singletonEvent";
         public const string SingletonMutexToken = "ROBLOX_singletonMutex";
 
-        private static readonly string[] TargetProcessNames = new[]
-        {
-            "RobloxPlayerBeta"
-        };
+        private const string TargetProcessName = "RobloxPlayerBeta";
 
         // Reuse the handle snapshot buffer during active scans.
         private static readonly int UniquePidFieldOffset =
@@ -90,20 +87,12 @@ namespace RoMulti
             var result = new List<RobloxInstanceInfo>();
             var procMap = new Dictionary<ulong, RobloxInstanceInfo>();
 
-            foreach (string procName in TargetProcessNames)
-            {
-                Process[] procs;
-                try
-                {
-                    procs = Process.GetProcessesByName(procName);
-                }
-                catch
-                {
-                    continue;
-                }
+            Process[] procs;
+            try { procs = Process.GetProcessesByName(TargetProcessName); }
+            catch { procs = new Process[0]; }
 
-                foreach (Process p in procs)
-                {
+            foreach (Process p in procs)
+            {
                     try
                     {
                         if (p.HasExited) continue;
@@ -152,10 +141,9 @@ namespace RoMulti
                     {
                         // Process exited mid-scan
                     }
-                    finally
-                    {
-                        p.Dispose();
-                    }
+                finally
+                {
+                    p.Dispose();
                 }
             }
 
@@ -263,20 +251,8 @@ namespace RoMulti
 
         public UnlockResult UnlockInstance(int pid, bool closeSingletonEvent = true, bool closeSingletonMutex = true)
         {
-            var tokens = new List<string>();
-            if (closeSingletonEvent) tokens.Add(SingletonEventToken);
-            if (closeSingletonMutex) tokens.Add(SingletonMutexToken);
-            return CloseHandlesMatchingTokens(pid, tokens);
-        }
-
-        public UnlockResult CloseHandlesMatchingTokens(int pid, IEnumerable<string> nameTokens)
-        {
-            var tokenList = (nameTokens ?? Enumerable.Empty<string>())
-                .Where(t => !string.IsNullOrWhiteSpace(t))
-                .ToList();
-
             var res = new UnlockResult();
-            if (tokenList.Count == 0) return res;
+            if (!closeSingletonEvent && !closeSingletonMutex) return res;
 
             IntPtr hProc = NativeMethods.OpenProcess(
                 NativeMethods.PROCESS_DUP_HANDLE | NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
@@ -296,7 +272,7 @@ namespace RoMulti
             {
                 var pids = new HashSet<ulong> { (ulong)pid };
                 Dictionary<ulong, bool> deniedMap;
-                var handlesMap = QueryHandlesForPids(pids, out deniedMap, filterToRobloxKeywords: false);
+                var handlesMap = QueryHandlesForPids(pids, out deniedMap, filterToRobloxKeywords: true);
 
                 List<RobloxHandleInfo> handles;
                 if (!handlesMap.TryGetValue((ulong)pid, out handles) || handles.Count == 0)
@@ -306,17 +282,9 @@ namespace RoMulti
 
                 foreach (var h in handles)
                 {
-                    bool matches = false;
-                    foreach (string token in tokenList)
-                    {
-                        if (!string.IsNullOrEmpty(h.FullObjectName) &&
-                            h.FullObjectName.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            matches = true;
-                            break;
-                        }
-                    }
-
+                    bool matches = !string.IsNullOrEmpty(h.FullObjectName) && (
+                        (closeSingletonEvent && h.FullObjectName.IndexOf(SingletonEventToken, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                        (closeSingletonMutex && h.FullObjectName.IndexOf(SingletonMutexToken, StringComparison.OrdinalIgnoreCase) >= 0));
                     if (!matches) continue;
 
                     if (!VerifyAndCloseSingleHandle(hProc, curProc, h.HandleValue, h.FullObjectName))
@@ -713,44 +681,25 @@ namespace RoMulti
 
         public static int TileWindows(IList<IntPtr> hwnds, TileLayout layout)
         {
-            var valid = hwnds.Where(h => h != IntPtr.Zero).ToList();
+            var valid = hwnds.Where(h => h != IntPtr.Zero && NativeMethods.IsWindow(h)).ToList();
             if (valid.Count == 0) return 0;
 
             var area = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
-            int n = valid.Count;
-            int cols, rows;
-
+            var workRect = new NativeMethods.RECT { Left = area.Left, Top = area.Top, Right = area.Right, Bottom = area.Bottom };
+            NativeMethods.RECT[] rects;
             if (layout == TileLayout.SideBySide)
             {
-                cols = n;
-                rows = 1;
+                NativeMethods.RECT[] unused;
+                WindowStageLayout.ComputeMainAndAfkStripRects(workRect, valid.Count, 0, out rects, out unused);
             }
             else
             {
-                cols = (int)Math.Ceiling(Math.Sqrt(n));
-                rows = (int)Math.Ceiling((double)n / cols);
+                rects = WindowStageLayout.ComputeGridRects(workRect, valid.Count);
             }
-
-            int cellW = area.Width / Math.Max(1, cols);
-            int cellH = area.Height / Math.Max(1, rows);
 
             int moved = 0;
-            for (int i = 0; i < n; i++)
-            {
-                int col = i % cols;
-                int row = i / cols;
-                int x = area.Left + col * cellW;
-                int y = area.Top + row * cellH;
-                int w = (col == cols - 1) ? (area.Right - x) : cellW;
-                int h = (row == rows - 1) ? (area.Bottom - y) : cellH;
-
-                if (NativeMethods.IsIconic(valid[i]) || NativeMethods.IsZoomed(valid[i]))
-                    NativeMethods.ShowWindow(valid[i], NativeMethods.SW_RESTORE);
-
-                if (NativeMethods.MoveWindow(valid[i], x, y, w, h, true))
-                    moved++;
-            }
-
+            for (int i = 0; i < valid.Count; i++)
+                if (MoveWindowToRect(valid[i], rects[i])) moved++;
             return moved;
         }
 
@@ -793,11 +742,6 @@ namespace RoMulti
             {
                 return 0.0;
             }
-        }
-
-        public static bool HasSecondaryMonitor()
-        {
-            return System.Windows.Forms.Screen.AllScreens.Length > 1;
         }
 
         public static int ArrangeMainAndAfkStrip(IList<IntPtr> mainHwnds, IList<IntPtr> afkHwnds)
@@ -856,16 +800,36 @@ namespace RoMulti
             return NativeMethods.MoveWindow(hwnd, rect.Left, rect.Top, w, h, true);
         }
 
-        public static bool LaunchRobloxUri(string uri, out string message)
+        public static bool LaunchRobloxUri(string uri, out string message, out int pid, out DateTime startTime)
         {
+            pid = 0;
+            startTime = DateTime.MinValue;
+            DateTime requestedAt = DateTime.UtcNow;
             try
             {
-                Process.Start(new ProcessStartInfo
+                using (var process = Process.Start(new ProcessStartInfo
                 {
                     FileName = uri,
                     UseShellExecute = true
-                });
-                message = "Launched Roblox target.";
+                }))
+                {
+                    if (uri.StartsWith("roblox://", StringComparison.OrdinalIgnoreCase) && process != null)
+                    {
+                        try
+                        {
+                            DateTime created = process.StartTime.ToUniversalTime();
+                            if (created >= requestedAt &&
+                                string.Equals(process.ProcessName, "RobloxPlayerBeta", StringComparison.OrdinalIgnoreCase))
+                            {
+                                pid = process.Id;
+                                startTime = created;
+                            }
+                        }
+                        catch (InvalidOperationException) { }
+                        catch (System.ComponentModel.Win32Exception) { }
+                    }
+                }
+                message = "Opened Roblox target.";
                 return true;
             }
             catch (Exception ex)

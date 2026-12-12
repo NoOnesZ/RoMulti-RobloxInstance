@@ -30,20 +30,13 @@ namespace RoMulti
             public long Created;
             public ulong Original;
             public ulong Applied;
+            public bool IsMainIsolation;
         }
 
         private sealed class CpuJob
         {
             public string Name;
             public IntPtr Handle;
-        }
-
-        public static double GetAvailableMemoryGB()
-        {
-            double availGb;
-            uint loadPct;
-            GetMemoryStats(out availGb, out loadPct);
-            return availGb;
         }
 
         public static void GetMemoryStats(out double availableGb, out uint loadPercent)
@@ -175,10 +168,33 @@ namespace RoMulti
         private static void RestorePowerPlanLocked()
         {
             if (_savedPowerScheme == Guid.Empty) return;
-            Guid prev = _savedPowerScheme;
+            if (!TryRestorePowerPlan(_savedPowerScheme)) return;
             _savedPowerScheme = Guid.Empty;
-            try { NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref prev); } catch { }
             ForgetGuardChange("W-");
+        }
+
+        private static bool TryRestorePowerPlan(Guid saved)
+        {
+            IntPtr activePtr = IntPtr.Zero;
+            try
+            {
+                if (NativeMethods.PowerGetActiveScheme(IntPtr.Zero, out activePtr) != 0 || activePtr == IntPtr.Zero)
+                    return false;
+                Guid current = (Guid)Marshal.PtrToStructure(activePtr, typeof(Guid));
+                return RestoreOwnedPowerPlan(current, saved,
+                    target => NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref target) == 0);
+            }
+            catch { return false; }
+            finally
+            {
+                if (activePtr != IntPtr.Zero) NativeMethods.LocalFree(activePtr);
+            }
+        }
+
+        internal static bool RestoreOwnedPowerPlan(Guid current, Guid saved, Func<Guid, bool> apply)
+        {
+            // Leave a power plan selected after RoMulti's boost in place.
+            return current != HighPerformancePowerScheme || apply(saved);
         }
 
         public static bool TrimWorkingSet(int pid, out double beforeMb, out double afterMb, out string error)
@@ -259,52 +275,89 @@ namespace RoMulti
             }
         }
 
-        public static bool SetEfficiencyMode(int pid, bool enable, out string error)
+        private static bool TrySetProcessPowerAndMemory(
+            int pid,
+            uint controlMask,
+            uint stateMask,
+            uint? memoryPriority,
+            out int openErr,
+            out bool ecoOk,
+            out int ecoErr,
+            out bool memOk,
+            out int memErr)
         {
-            error = null;
-            IntPtr hProc = IntPtr.Zero;
+            openErr = 0;
+            ecoOk = false;
+            ecoErr = 0;
+            memOk = !memoryPriority.HasValue;
+            memErr = 0;
+
+            IntPtr hProc = NativeMethods.OpenProcess(
+                NativeMethods.PROCESS_SET_INFORMATION | NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid);
+            if (hProc == IntPtr.Zero)
+            {
+                openErr = Marshal.GetLastWin32Error();
+                return false;
+            }
+
             try
             {
-                hProc = NativeMethods.OpenProcess(
-                    NativeMethods.PROCESS_SET_INFORMATION | NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
-                    false,
-                    pid);
-
-                if (hProc == IntPtr.Zero)
-                {
-                    int err = Marshal.GetLastWin32Error();
-                    error = err == 5
-                        ? "Access denied setting Efficiency Mode on PID " + pid + "."
-                        : "OpenProcess failed for PID " + pid + " (Win32 error " + err + ").";
-                    return false;
-                }
-
                 var state = new NativeMethods.PROCESS_POWER_THROTTLING_STATE
                 {
                     Version = NativeMethods.PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-                    ControlMask = NativeMethods.PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-                    StateMask = enable ? NativeMethods.PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0u
+                    ControlMask = controlMask,
+                    StateMask = stateMask
                 };
-
-                bool ecoOk = NativeMethods.SetProcessInformation(
+                ecoOk = NativeMethods.SetProcessInformation(
                     hProc,
                     NativeMethods.ProcessPowerThrottling,
                     ref state,
                     Marshal.SizeOf(typeof(NativeMethods.PROCESS_POWER_THROTTLING_STATE)));
+                ecoErr = ecoOk ? 0 : Marshal.GetLastWin32Error();
 
-                int ecoErr = ecoOk ? 0 : Marshal.GetLastWin32Error();
-
-                // Lower Windows memory priority for AFK accounts so OS reclaims their idle pages first.
-                var memPrio = new NativeMethods.MEMORY_PRIORITY_INFORMATION
+                if (memoryPriority.HasValue)
                 {
-                    MemoryPriority = enable ? NativeMethods.MEMORY_PRIORITY_VERY_LOW : NativeMethods.MEMORY_PRIORITY_NORMAL
-                };
-                bool memOk = NativeMethods.SetProcessInformation(
-                    hProc,
-                    NativeMethods.ProcessMemoryPriority,
-                    ref memPrio,
-                    Marshal.SizeOf(typeof(NativeMethods.MEMORY_PRIORITY_INFORMATION)));
-                int memErr = memOk ? 0 : Marshal.GetLastWin32Error();
+                    var memPrio = new NativeMethods.MEMORY_PRIORITY_INFORMATION
+                    {
+                        MemoryPriority = memoryPriority.Value
+                    };
+                    memOk = NativeMethods.SetProcessInformation(
+                        hProc,
+                        NativeMethods.ProcessMemoryPriority,
+                        ref memPrio,
+                        Marshal.SizeOf(typeof(NativeMethods.MEMORY_PRIORITY_INFORMATION)));
+                    memErr = memOk ? 0 : Marshal.GetLastWin32Error();
+                }
+
+                return true;
+            }
+            finally
+            {
+                NativeMethods.CloseHandle(hProc);
+            }
+        }
+
+        public static bool SetEfficiencyMode(int pid, bool enable, out string error)
+        {
+            error = null;
+            try
+            {
+                int openErr, ecoErr, memErr;
+                bool ecoOk, memOk;
+                if (!TrySetProcessPowerAndMemory(
+                    pid,
+                    NativeMethods.PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                    enable ? NativeMethods.PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0u,
+                    enable ? NativeMethods.MEMORY_PRIORITY_VERY_LOW : NativeMethods.MEMORY_PRIORITY_NORMAL,
+                    out openErr, out ecoOk, out ecoErr, out memOk, out memErr))
+                {
+                    error = openErr == 5
+                        ? "Access denied setting Efficiency Mode on PID " + pid + "."
+                        : "OpenProcess failed for PID " + pid + " (Win32 error " + openErr + ").";
+                    return false;
+                }
 
                 bool prioOk = false;
                 try
@@ -336,11 +389,6 @@ namespace RoMulti
             {
                 error = ex.Message;
                 return false;
-            }
-            finally
-            {
-                if (hProc != IntPtr.Zero)
-                    NativeMethods.CloseHandle(hProc);
             }
         }
 
@@ -377,7 +425,7 @@ namespace RoMulti
                     CpuJob tracked;
                     if (AfkJobsByPid.TryGetValue(pid, out tracked) && tracked.Name != name)
                     {
-                        StopWatchingCpuJob(tracked.Name);
+                        ForgetGuardChange("-" + tracked.Name);
                         NativeMethods.CloseHandle(tracked.Handle);
                         AfkJobsByPid.Remove(pid);
                         tracked = null;
@@ -394,12 +442,12 @@ namespace RoMulti
 
                     if (tracked != null)
                     {
-                        if (enable && !WatchCpuJob(name, out error)) return false;
+                        if (enable && !RegisterGuardChange(name, out error)) return false;
                         bool updated = SetJobCpuRate(job, enable, capPercent, out error);
                         if (updated && !enable)
                         {
                             AfkJobsByPid.Remove(pid);
-                            StopWatchingCpuJob(name);
+                            ForgetGuardChange("-" + name);
                             NativeMethods.CloseHandle(job);
                         }
                         return updated;
@@ -425,7 +473,7 @@ namespace RoMulti
                             }
                         }
 
-                        if (enable && !WatchCpuJob(name, out error)) return false;
+                        if (enable && !RegisterGuardChange(name, out error)) return false;
                         bool ok = SetJobCpuRate(job, enable, capPercent, out error);
                         if (enable && ok)
                         {
@@ -434,11 +482,11 @@ namespace RoMulti
                         }
                         else if (enable)
                         {
-                            StopWatchingCpuJob(name);
+                            ForgetGuardChange("-" + name);
                         }
                         else if (ok)
                         {
-                            StopWatchingCpuJob(name);
+                            ForgetGuardChange("-" + name);
                         }
                         return ok;
                     }
@@ -478,11 +526,6 @@ namespace RoMulti
                 (uint)Marshal.SizeOf(typeof(NativeMethods.JOBOBJECT_CPU_RATE_CONTROL_INFORMATION)));
             error = ok ? null : "Could not update the CPU cap (Win32 error " + Marshal.GetLastWin32Error() + ").";
             return ok;
-        }
-
-        private static bool WatchCpuJob(string name, out string error)
-        {
-            return RegisterGuardChange(name, out error);
         }
 
         private static bool RegisterGuardChange(string command, out string error)
@@ -609,10 +652,6 @@ namespace RoMulti
             catch (System.IO.IOException) { }
             finally
             {
-                if (savedPowerScheme != Guid.Empty)
-                {
-                    try { NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref savedPowerScheme); } catch { }
-                }
                 foreach (var entry in affinity)
                     RestoreAffinity(entry.Key, entry.Value);
                 foreach (var entry in boosts)
@@ -622,6 +661,14 @@ namespace RoMulti
                     string ignored;
                     SetJobCpuRate(job, false, 0, out ignored);
                     NativeMethods.CloseHandle(job);
+                }
+                if (savedPowerScheme != Guid.Empty)
+                {
+                    for (int attempt = 0; attempt < 4; attempt++)
+                    {
+                        if (TryRestorePowerPlan(savedPowerScheme)) break;
+                        if (attempt < 3) System.Threading.Thread.Sleep(250);
+                    }
                 }
             }
         }
@@ -712,37 +759,37 @@ namespace RoMulti
 
         private static void EnsureMainNotThrottled(int pid)
         {
-            IntPtr hProc = NativeMethods.OpenProcess(
-                NativeMethods.PROCESS_SET_INFORMATION | NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
-                false,
-                pid);
-            if (hProc == IntPtr.Zero) return;
             try
             {
-                var power = new NativeMethods.PROCESS_POWER_THROTTLING_STATE
-                {
-                    Version = NativeMethods.PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-                    ControlMask = NativeMethods.PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-                    StateMask = 0u
-                };
-                NativeMethods.SetProcessInformation(
-                    hProc,
-                    NativeMethods.ProcessPowerThrottling,
-                    ref power,
-                    Marshal.SizeOf(typeof(NativeMethods.PROCESS_POWER_THROTTLING_STATE)));
-
-                var mem = new NativeMethods.MEMORY_PRIORITY_INFORMATION
-                {
-                    MemoryPriority = NativeMethods.MEMORY_PRIORITY_NORMAL
-                };
-                NativeMethods.SetProcessInformation(
-                    hProc,
-                    NativeMethods.ProcessMemoryPriority,
-                    ref mem,
-                    Marshal.SizeOf(typeof(NativeMethods.MEMORY_PRIORITY_INFORMATION)));
+                int openErr, ecoErr, memErr;
+                bool ecoOk, memOk;
+                TrySetProcessPowerAndMemory(pid, NativeMethods.PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0u,
+                    NativeMethods.MEMORY_PRIORITY_NORMAL, out openErr, out ecoOk, out ecoErr, out memOk, out memErr);
             }
             catch { }
-            finally { NativeMethods.CloseHandle(hProc); }
+        }
+
+        internal static bool ShouldIsolateMain(bool performanceEnabled, bool capEnabled,
+            IEnumerable<RobloxInstanceInfo> instances, Func<int, DateTime, bool> hasAfkRestriction)
+        {
+            if (!performanceEnabled || !capEnabled) return false;
+            foreach (var instance in instances)
+            {
+                if (instance.Role == InstanceRole.AfkSaver && hasAfkRestriction(instance.ProcessId, instance.StartTime))
+                    return true;
+            }
+            return false;
+        }
+
+        internal static bool HasAfkCoreRestriction(int pid, DateTime startTime)
+        {
+            if (startTime == DateTime.MinValue) return false;
+            lock (JobLock)
+            {
+                AffinityChange change;
+                return AfkJobsByPid.ContainsKey(pid) && RestrictedAffinity.TryGetValue(pid, out change) &&
+                    !change.IsMainIsolation && change.Created == startTime.ToFileTimeUtc();
+            }
         }
 
         public static bool SetMainCoreIsolation(int pid, bool isolateFromAfk, out string error)
@@ -788,32 +835,14 @@ namespace RoMulti
 
         private static void ResetPowerThrottlingDefault(int pid)
         {
-            IntPtr hProc = NativeMethods.OpenProcess(
-                NativeMethods.PROCESS_SET_INFORMATION | NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
-                false,
-                pid);
-            if (hProc == IntPtr.Zero) return;
             try
             {
-                var power = new NativeMethods.PROCESS_POWER_THROTTLING_STATE
-                {
-                    Version = NativeMethods.PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-                    ControlMask = 0u,
-                    StateMask = 0u
-                };
-                NativeMethods.SetProcessInformation(
-                    hProc,
-                    NativeMethods.ProcessPowerThrottling,
-                    ref power,
-                    Marshal.SizeOf(typeof(NativeMethods.PROCESS_POWER_THROTTLING_STATE)));
+                int openErr, ecoErr, memErr;
+                bool ecoOk, memOk;
+                TrySetProcessPowerAndMemory(pid, 0u, 0u, null,
+                    out openErr, out ecoOk, out ecoErr, out memOk, out memErr);
             }
             catch { }
-            finally { NativeMethods.CloseHandle(hProc); }
-        }
-
-        private static void StopWatchingCpuJob(string name)
-        {
-            ForgetGuardChange("-" + name);
         }
 
         private static void ForgetGuardChange(string command)
@@ -901,6 +930,7 @@ namespace RoMulti
                     saved = null;
                 }
                 if (!restrict && saved == null) return true;
+                if (!restrict && isMainIsolation && !saved.IsMainIsolation) return true;
 
                 ulong currentMask = procMask.ToUInt64();
                 ulong sysMaskVal = sysMask.ToUInt64();
@@ -929,7 +959,27 @@ namespace RoMulti
                         }
                         return false;
                     }
-                    RestrictedAffinity[pid] = new AffinityChange { Created = created, Original = originalMask, Applied = targetMask };
+                    RestrictedAffinity[pid] = new AffinityChange
+                    {
+                        Created = created,
+                        Original = originalMask,
+                        Applied = targetMask,
+                        IsMainIsolation = isMainIsolation
+                    };
+                }
+                else if (restrict && saved == null && targetMask != sysMaskVal)
+                {
+                    string command = string.Format("A|{0}|{1}|{2}|{3}", pid, created, sysMaskVal, targetMask);
+                    if (RegisterGuardChange(command, out error))
+                    {
+                        RestrictedAffinity[pid] = new AffinityChange
+                        {
+                            Created = created,
+                            Original = sysMaskVal,
+                            Applied = targetMask,
+                            IsMainIsolation = isMainIsolation
+                        };
+                    }
                 }
                 else if (!restrict)
                 {
@@ -996,7 +1046,7 @@ namespace RoMulti
                 if (AfkJobsByPid.TryGetValue(pid, out job))
                 {
                     AfkJobsByPid.Remove(pid);
-                    StopWatchingCpuJob(job.Name);
+                    ForgetGuardChange("-" + job.Name);
                     NativeMethods.CloseHandle(job.Handle);
                 }
             }

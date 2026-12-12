@@ -91,8 +91,7 @@ namespace RoMulti
         public static ThumbnailPlacement ComputeClippedThumbnail(
             NativeMethods.RECT slotClientRect,
             NativeMethods.RECT viewportClientRect,
-            NativeMethods.SIZE sourceSize,
-            bool cover)
+            NativeMethods.SIZE sourceSize)
         {
             var hidden = new ThumbnailPlacement { Visible = false };
             int slotW = slotClientRect.Right - slotClientRect.Left;
@@ -106,7 +105,7 @@ namespace RoMulti
             // Compute unclipped fitted destination rectangle inside slot
             double scaleX = (double)slotW / sourceSize.Width;
             double scaleY = (double)slotH / sourceSize.Height;
-            double scale = cover ? Math.Max(scaleX, scaleY) : Math.Min(scaleX, scaleY);
+            double scale = Math.Min(scaleX, scaleY);
             if (scale <= 0) return hidden;
 
             int fitW = Math.Max(1, (int)Math.Round(sourceSize.Width * scale));

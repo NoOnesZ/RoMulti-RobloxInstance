@@ -5,7 +5,7 @@ tags:
   - constraints
   - pitfalls
   - lessons-learned
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # Pitfalls & Hard Constraints
@@ -30,6 +30,20 @@ Kembali ke [[00 - RoMulti Home]] · Lihat juga [[02 - Architecture & Methods]].
 - **Jangan Kirim `WM_CLOSE` ke Roblox:** `WM_CLOSE` memicu Roblox Systray relaunch (`[FLog::Systray]`) yang mengirim sinyal `ROBLOX_singletonEvent` dan ikut menutup semua instance Roblox lain! Selalu verifikasi `ProcessName == "RobloxPlayerBeta"` lalu `Process.Kill()`.
 - **Jangan Set `SetParent` ke Window Roblox:** Mematahkan Direct3D11 swapchain & Shift-Lock; docking wajib via `SetWindowPos`.
 - **Jangan Bunuh Proses User Saat Build/Test:** Jangan pernah `Kill` `RobloxPlayerBeta.exe` atau `RoMulti.exe` milik user. Jika `RoMulti.exe` terkunci saat build, output ke `build\RoMulti.exe` atau rename sementara ke `*.bak`.
+
+## Audit v1.4.0 — 2026-12-12
+
+Temuan direproduksi pada `c4ace54`. Kandidat v1.4.1 memuat perbaikan dengan regresi lokal lulus. Validasi Windows dan Roblox dengan dua klien aktif masih dijadwalkan oleh pemilik.
+
+| Prioritas | Lokasi di src | Hasil dan kriteria perbaikan |
+| --- | --- | --- |
+| P1 | RobloxGraphicsSettings.cs 254–282 | XML aktif hilang atau belum selesai ditulis membuat backup valid terhapus. Jika fingerprint cocok, backup terpotong bisa langsung menimpa XML aktif. Validasi kedua dokumen terpisah, simpan backup sampai pemulihan berhasil, dan coba lagi saat file stabil. |
+| P1 | AntiAfkKeeper.cs 181–207, 331–340 | Alt-Tab saat percobaan pemulihan kedua masih diikuti aktivasi jendela lama. Satu gerakan mouse saat tombol ditahan tetap menghasilkan dua pulse untuk dua target. Cek kepemilikan fokus sebelum setiap percobaan, bedakan input fisik dari input aplikasi, lepaskan tombol dan hentikan antrean saat pengguna mengambil alih. |
+| P2 | MainWindow.cs 1270–1275, 2286–2294 | Bookmark Main dengan Main aktif dan Auto AFK menyala menjadi AFK Saver. Bookmark AFK yang hanya membuka browser memberi role itu ke klien lain dalam 25 detik. Simpan tujuan Main maupun AFK dan cocokkan dengan proses peluncuran yang terverifikasi. |
+| P2 | RobloxLogWatcher.cs 99–106, 262–278, 301–310 | Log lama dari 15 detik sebelum proses dimulai tetap terpilih setelah log yang lebih cocok muncul. Satu baris lebih dari 512 KiB menghentikan kemajuan offset selama empat polling uji. Evaluasi ulang kecocokan awal dan lewati baris terlalu panjang sampai newline. |
+| P2 | MainWindow.cs 3374–3387 | Klien AFK Saver berstatus DC masih lolos seleksi pulse. Lewati klien yang terkonfirmasi putus hingga terdeteksi rejoin. |
+| P2 | MainWindow.cs 2056, 2088 dan AfkOptimizer.cs 1084 | Performance Mode mengisolasi Main berdasarkan keberadaan AFK meski cap mati. Pada simulasi 16 thread, Main mendapat 14 dan AFK tetap mendapat 16. Kaitkan isolasi dengan keberhasilan pembatasan affinity AFK. |
+| P2 | AfkOptimizer.cs 175–181 | Tinjauan kode menunjukkan data pemulihan power plan dibuang meski Windows gagal mengembalikan plan. Pertahankan data dan guard hingga pemulihan berhasil atau pengguna memilih plan lain. Belum diuji pada OS. |
 
 ## 3. Bug Historis yang Sudah Diperbaiki (Jangan Sampai Regresi)
 1. **Channel/Version Mismatch Launch Loop:** `RobloxPlayerBeta.exe` di folder `version-*` test channel (`ztest*`) bisa punya timestamp lebih baru dari production, memicu `RobloxPlayerInstaller.exe -force` yang mematikan instance pertama. Solusi: `FindLatestRobloxPlayerExe()` cek proses berjalan → registry `roblox-player` → disk fallback.

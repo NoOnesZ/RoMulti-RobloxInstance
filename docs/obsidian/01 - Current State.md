@@ -4,21 +4,21 @@ tags:
   - romulti
   - current-state
   - status
-updated: 2026-12-11
-version_released: 1.4.0
-version_working: 1.4.0
+updated: 2026-12-12
+version_released: 1.4.1
+version_working: 1.4.1
 ---
 
 # Current State — RoMulti
 
 Kembali ke [[00 - RoMulti Home]].
 
-## Snapshot Status (2026-12-11)
+## Snapshot Status (2026-12-12)
 
 - **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `main`)
-- **Latest GitHub Release:** **`v1.4.0`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.4.0
-- **Working Tree:** Clean & released at **`v1.4.0`** (Performance Mode v2 + Priority 1–2 Features + 12 audit bug fixes).
-- **Latest Local Build:** `D:\Roblox\Romulti\RoMulti\build\RoMulti.exe` & `build\RoMulti-1.4.0-x64.zip` (0 error, 0 warning; 96/96 unit/live tests passed).
+- **Latest GitHub Release:** **`v1.4.1`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.4.1
+- **Working Tree:** Clean & released at **`v1.4.1`** (seluruh temuan audit v1.4.0 + 9 bug audit lanjutan + penyederhanaan codebase -322 LOC).
+- **Latest Local Build:** `build/RoMulti.exe` & `build/RoMulti-1.4.1-x64.zip` (0 error, 0 warning; `test.ps1` **40/40 PASS**).
 
 ## Daftar File Source (`src/`)
 
@@ -30,8 +30,9 @@ Kembali ke [[00 - RoMulti Home]].
 | `Models.cs` | Enum & model data (`SingletonState`, `InstanceRole`, `TileLayout` termasuk `MainAndAfkStrip` & `AfkToSecondMonitor`, `AfkWindowSize`, `RobloxInstanceInfo` + `CpuPercent` / `PlaceId` / `IsDisconnected`, `RobloxHandleInfo`, `UnlockResult`). |
 | `RobloxHandleEngine.cs` | Scan proses/window Roblox, per-instance CPU %, `PopulateHandleDetails`, unlock singleton handle, active-channel `FindLatestRobloxPlayerExe()`, `LaunchRobloxUri()`, Smart Layouts (`Main + AFK Strip`, `AFK → 2nd Monitor`), safe `CloseOrKillProcess()`. |
 | `AfkOptimizer.cs` | EcoQoS + Idle priority + `MEMORY_PRIORITY_VERY_LOW`, Job Object 8% Hard CPU Cap, Core Affinity & Main Core Isolation, `--cpu-cap-guard` crash-safe child monitor, 1ms Timer (`timeBeginPeriod`), High-Perf Power Plan, `UserGpuPreferences` (`GpuPreference=2;`), Smart Conditional RAM Trim, Core Audio COM per-PID mute. |
-| `AntiAfkKeeper.cs` | Dual-mode Anti-AFK (`ClickOnly` / `MovementPattern`), per-instance override (`Default` / `ClickOnly` / `Movement` / `Off`), 2-menit desktop idle guard, `AllowSetForegroundWindow` + `AttachThreadInput` handoff, `IsUncoveredViewportPoint` safety check. |
-| `RobloxGraphicsSettings.cs` | Manipulasi XML DOM `GlobalBasicSettings_13.xml` atomik, temporary Low-Spec AFK swap + SHA-256 fingerprint + selective restore + self-heal backup korup, serta Low-End Main preset (`G1·45 / G2·60 / G3·60`). |
+| `AntiAfkKeeper.cs` | Dual-mode Anti-AFK (`ClickOnly` / `MovementPattern`), per-instance override (`Default` / `ClickOnly` / `Movement` / `Off`), 2-menit desktop idle guard, `AllowSetForegroundWindow` + `AttachThreadInput` handoff, `IsUncoveredViewportPoint` safety check, lewati klien DC. |
+| `PhysicalInputMonitor.cs` | Low-level keyboard/mouse hook (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`) pada thread message-pump khusus (`GetMessage`) untuk deteksi input fisik tanpa memblokir desktop/`SendInput`. |
+| `RobloxGraphicsSettings.cs` | Manipulasi XML DOM `GlobalBasicSettings_13.xml` atomik, temporary Low-Spec AFK swap + SHA-256 fingerprint + selective restore + karantina backup korup (`.invalid-*`), serta Low-End Main preset (`G1·45 / G2·60 / G3·60`). |
 | `RobloxLogWatcher.cs` | Read-only incremental tailing `%LOCALAPPDATA%\Roblox\logs\*_Player_*.log` (`FileShare.ReadWrite \| FileShare.Delete`) untuk deteksi Place ID & Error 277/273/267/278, plus async Discord Webhook alert. |
 | `GameBookmarkStore.cs` | Parser & normalizer URL/Place ID/Private Server (`TryBuildLaunchUri`) + persistensi bookmark game di Registry (`GameBookmarks`). |
 | `WindowStageLayout.cs` | Kalkulasi geometri murni: `ComputeFrameInsets`, `ComputeCompensatedDockRect`, `ComputeClippedThumbnail`, `ComputeNormalMainRect`, `Compute720pMainRect`, `ComputeMainAndAfkStripRects`, `ComputeGridRects`. |
@@ -50,7 +51,7 @@ Kembali ke [[00 - RoMulti Home]].
 - `DisconnectAlertsEnabled`, `DiscordWebhookUrl`, `GlobalHotkeysEnabled`, `GameBookmarks`
 - `ActiveInstanceSession` (serialized active PIDs + start ticks + role + label + per-instance Anti-AFK override)
 
-## Perubahan Belum Di-Commit (Siap untuk `v1.4.0`)
+## Perubahan dalam `v1.4.0`
 
 - **Performance Mode v2 (Low-End Boost):**
   - `1ms` Windows Timer (`timeBeginPeriod(1)`) + High Performance Power Plan dengan auto-restore di `--cpu-cap-guard`.
@@ -70,5 +71,5 @@ Kembali ke [[00 - RoMulti Home]].
 
 ## Next Steps
 
-1. Jika user konfirmasi rilis: bump `Program.cs` & `AssemblyInfo.cs` ke `1.4.0`, jalankan `package.ps1`, commit & push `main` + tag `v1.4.0`, publish GitHub Release `v1.4.0` (dan hapus rilis lama jika diminta).
+1. Uji dua klien selama lebih dari 20 menit. Cek disconnect, alih fokus saat pulse, dan pemulihan CPU cap, affinity, serta power plan lewat Exit RoMulti sebelum merilis v1.4.1.
 2. Prioritas 3 (Update Checker / Start with Windows) ditunda sesuai permintaan user; cookie storage di-skip permanen; macro disiapkan terpisah di aplikasi sendiri nanti.

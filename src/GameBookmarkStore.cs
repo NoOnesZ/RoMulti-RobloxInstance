@@ -115,6 +115,13 @@ namespace RoMulti
             return false;
         }
 
+        internal static bool MatchesLaunch(SavedInstanceSession launch, RobloxInstanceInfo instance)
+        {
+            return launch != null && instance != null && launch.ProcessId == instance.ProcessId &&
+                instance.StartTime != DateTime.MinValue &&
+                launch.StartTimeUtcTicks == instance.StartTime.ToUniversalTime().Ticks;
+        }
+
         private static bool IsRobloxHost(string host)
         {
             if (string.IsNullOrEmpty(host)) return false;

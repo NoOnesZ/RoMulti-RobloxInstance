@@ -44,11 +44,8 @@ namespace RoMulti
         private readonly SolidColorBrush StatusRedBg;
         private bool _darkTheme;
 
-        private sealed class ThemeColor : DependencyObject
+        private sealed class ThemeColor
         {
-            private static readonly DependencyProperty CurrentColorProperty = DependencyProperty.Register(
-                "CurrentColor", typeof(Color), typeof(ThemeColor));
-
             private readonly Color _dark;
             private readonly Color _light;
             public SolidColorBrush Brush { get; private set; }
@@ -57,18 +54,12 @@ namespace RoMulti
             {
                 _dark = (Color)ColorConverter.ConvertFromString(dark);
                 _light = (Color)ColorConverter.ConvertFromString(light);
-                Brush = new SolidColorBrush();
-                BindingOperations.SetBinding(Brush, SolidColorBrush.ColorProperty, new Binding
-                {
-                    Source = this,
-                    Path = new PropertyPath(CurrentColorProperty),
-                    Mode = BindingMode.OneWay
-                });
+                Brush = new SolidColorBrush(_dark);
             }
 
             public void Apply(bool dark)
             {
-                SetValue(CurrentColorProperty, dark ? _dark : _light);
+                Brush.Color = dark ? _dark : _light;
             }
         }
 
@@ -218,52 +209,11 @@ namespace RoMulti
             sbStyle.Setters.Add(new Setter(Control.TemplateProperty, System.Windows.Markup.XamlReader.Parse(sbTemplateXaml)));
             Resources.Add(typeof(ScrollBar), sbStyle);
 
-            // Modern themed ContextMenu & MenuItem
-            var ctxStyle = new Style(typeof(ContextMenu));
-            var ctxTpl = new ControlTemplate(typeof(ContextMenu));
-            var ctxBd = new FrameworkElementFactory(typeof(Border));
-            ctxBd.SetValue(Border.BackgroundProperty, BgSurface);
-            ctxBd.SetValue(Border.BorderBrushProperty, BorderSubtle);
-            ctxBd.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-            ctxBd.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
-            ctxBd.SetValue(Border.PaddingProperty, new Thickness(4));
-            var ctxItems = new FrameworkElementFactory(typeof(StackPanel));
-            ctxItems.SetValue(Panel.IsItemsHostProperty, true);
-            ctxBd.AppendChild(ctxItems);
-            ctxTpl.VisualTree = ctxBd;
-            ctxStyle.Setters.Add(new Setter(Control.TemplateProperty, ctxTpl));
-            Resources.Add(typeof(ContextMenu), ctxStyle);
-
-            var miStyle = new Style(typeof(MenuItem));
-            var miTpl = new ControlTemplate(typeof(MenuItem));
-            var miBd = new FrameworkElementFactory(typeof(Border));
-            miBd.Name = "MiBd";
-            miBd.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-            miBd.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-            miBd.SetValue(Border.PaddingProperty, new Thickness(10, 6, 12, 6));
-            miBd.SetValue(FrameworkElement.CursorProperty, Cursors.Hand);
-            var miCp = new FrameworkElementFactory(typeof(ContentPresenter));
-            miCp.SetValue(ContentPresenter.ContentSourceProperty, "Header");
-            miCp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            miBd.AppendChild(miCp);
-            miTpl.VisualTree = miBd;
-            var miHover = new Trigger { Property = MenuItem.IsHighlightedProperty, Value = true };
-            miHover.Setters.Add(new Setter(Border.BackgroundProperty, BgHover, "MiBd"));
-            miTpl.Triggers.Add(miHover);
-            miStyle.Setters.Add(new Setter(Control.TemplateProperty, miTpl));
-            miStyle.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
-            miStyle.Setters.Add(new Setter(Control.FontFamilyProperty, AppFont));
-            miStyle.Setters.Add(new Setter(Control.FontSizeProperty, 12.5));
-            Resources.Add(typeof(MenuItem), miStyle);
-
-            // Live-bound theme resources for XAML ControlTemplates (ComboBox popup & hover states)
+            // Live theme resources for XAML ControlTemplates (ComboBox popup & hover states)
             Resources["RoMultiBgSurface"] = BgSurface;
-            Resources["RoMultiBgElevated"] = BgElevated;
-            Resources["RoMultiBgHover"] = BgHover;
             Resources["RoMultiBorderSubtle"] = BorderSubtle;
             Resources["RoMultiTextSecondary"] = TextSecondary;
             Resources["RoMultiAccentBlue"] = AccentBlue;
-            Resources["RoMultiAccentBlueBg"] = AccentBlueBg;
 
             // Modern themed ComboBox & ComboBoxItem (readable in both Dark & Light modes)
             var cbStyle = new Style(typeof(ComboBox));
@@ -575,6 +525,111 @@ namespace RoMulti
             };
             ApplyRoundedButtonTemplate(option);
             return option;
+        }
+
+        private static void SetButtonStyle(Button button, string text, Brush bg, Brush fg, Brush border)
+        {
+            if (text != null) button.Content = text;
+            button.Background = bg;
+            button.Foreground = fg;
+            button.BorderBrush = border;
+        }
+
+        private static void SetPillStyle(Border pill, TextBlock label, string text, Brush bg, Brush fg, Brush border)
+        {
+            if (text != null) label.Text = text;
+            label.Foreground = fg;
+            pill.Background = bg;
+            pill.BorderBrush = border;
+        }
+
+        private Border BuildSegmentedPicker<T>(
+            string groupName,
+            T currentValue,
+            T[] values,
+            string[] labels,
+            string[] tooltips,
+            Action<T> onSelected,
+            double minHeight = 25,
+            double fontSize = 11.5,
+            Thickness? itemPadding = null)
+        {
+            var pill = new Border
+            {
+                Background = BgCanvas,
+                BorderBrush = BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(2)
+            };
+
+            var grid = new Grid();
+            for (int i = 0; i < values.Length; i++)
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            Thickness pad = itemPadding.HasValue ? itemPadding.Value : new Thickness(6, 2, 6, 2);
+            var comparer = EqualityComparer<T>.Default;
+            for (int i = 0; i < values.Length; i++)
+            {
+                T value = values[i];
+                var btn = CreateSegmentOption(labels[i], groupName, comparer.Equals(currentValue, value));
+                btn.MinWidth = 0;
+                btn.MinHeight = minHeight;
+                btn.FontSize = fontSize;
+                btn.Padding = pad;
+                btn.Margin = i > 0 ? new Thickness(2, 0, 0, 0) : new Thickness(0);
+                if (tooltips != null && i < tooltips.Length) btn.ToolTip = tooltips[i];
+                btn.Checked += (s, e) => onSelected(value);
+                Grid.SetColumn(btn, i);
+                grid.Children.Add(btn);
+            }
+
+            pill.Child = grid;
+            return pill;
+        }
+
+        private void ShowModalInputDialog(
+            string title,
+            double width,
+            UIElement body,
+            string saveLabel,
+            Action onLoadedFocus,
+            Func<bool> onSave)
+        {
+            var dlg = new Window
+            {
+                Title = title,
+                Width = width,
+                SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                ResizeMode = ResizeMode.NoResize,
+                Background = BgSurface,
+                Foreground = TextPrimary,
+                FontFamily = AppFont,
+                FontSize = 13
+            };
+            dlg.SourceInitialized += (s, e) => NativeMethods.SetTitleBarTheme(new WindowInteropHelper(dlg).Handle, _darkTheme);
+
+            var stack = new StackPanel { Margin = new Thickness(18) };
+            stack.Children.Add(body);
+
+            var btnBar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+            var cancelBtn = CreateButton("Cancel", BgElevated, TextSecondary, BorderSubtle);
+            cancelBtn.IsCancel = true;
+            cancelBtn.Margin = new Thickness(0, 0, 8, 0);
+            cancelBtn.Click += (s, e) => dlg.Close();
+            btnBar.Children.Add(cancelBtn);
+
+            var saveBtn = CreateButton(saveLabel, ActionBlue, Brushes.White, ActionBlue);
+            saveBtn.IsDefault = true;
+            saveBtn.Click += (s, e) => { if (onSave()) dlg.Close(); };
+            btnBar.Children.Add(saveBtn);
+
+            stack.Children.Add(btnBar);
+            dlg.Content = stack;
+            if (onLoadedFocus != null) dlg.Loaded += (s, e) => onLoadedFocus();
+            dlg.ShowDialog();
         }
     }
 }

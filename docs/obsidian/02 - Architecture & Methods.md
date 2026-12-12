@@ -5,7 +5,7 @@ tags:
   - architecture
   - methods
   - win32
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # Architecture & Methods
@@ -59,7 +59,7 @@ flowchart TD
   - Mute audio per-PID lewat Windows Core Audio COM (`IMMDeviceEnumerator` → `IAudioSessionManager2` → `ISimpleAudioVolume`).
 - **Profil Performance Mode v2 (Main):**
   - `ProcessPriorityClass.AboveNormal` + mematikan `EcoQoS` (`StateMask = 0`) + `MEMORY_PRIORITY_NORMAL`.
-  - Isolasi Core CPU Main (`ComputeMainAffinityMask`): mengeksklusi 2 core terakhir yang dipakai AFK hanya pada CPU `≥ 6` thread.
+  - Isolasi Core CPU Main (`ComputeMainAffinityMask`): mengeksklusi 2 core terakhir hanya pada CPU `≥ 6` thread dan saat ada klien AFK dengan cap serta pembatasan affinity aktif.
   - Windows **1ms Timer Resolution** (`timeBeginPeriod(1)`) + **High Performance Power Plan** (`8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c`).
   - Auto-register path `RobloxPlayerBeta.exe` aktif ke `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` (`GpuPreference=2;`).
   - **Auto-Pause DWM Preview & Polling** (`SyncGamingDwmPauseState`): mematikan thumbnail sidebar & melambatkan timer saat Main sedang foreground (tidak di-dock).
@@ -75,12 +75,13 @@ flowchart TD
 - **Keamanan Input & Fokus:**
   - Pulse terjadwal menunggu desktop idle 2 menit (`MainIdleMs = 120000`) dan langsung berhenti jika user menyentuh mouse/keyboard atau pindah window (`Interrupted`).
   - Handoff fokus memakai `AllowSetForegroundWindow(ASFW_ANY)` + fallback `AttachThreadInput` sementara (tanpa mengirim tombol palsu sehingga `GetLastInputInfo` tidak terganggu).
+  - `PhysicalInputMonitor` memakai hook keyboard dan mouse tingkat rendah pada thread pulse. Hook hanya mencatat ada atau tidaknya input fisik dan dilepas setelah pulse. Pemeriksaan fokus dilakukan sebelum percobaan pemulihan.
   - Validasi `IsUncoveredViewportPoint` memastikan titik klik tidak tertutup window lain sebelum `SendInput`.
 
 ## 5. Atomic Roblox Graphics XML Swap & Presets
 - **File:** `RobloxGraphicsSettings.cs`
 - Menggunakan `XmlDocument` (dengan `DtdProcessing.Prohibit`, `XmlResolver = null`) + penulisan atomik via `.tmp` + `File.Replace`.
-- **Temporary Low-Spec AFK Launch:** Menyimpan recovery `.romulti-pending.bak` berisi `fpsCap:SHA256(preset)\n<originalXml>`, menerapkan `Graphics=1 / 30 FPS / ReducedMotion=true`, lalu memulihkan setelah 6 detik (atau saat startup / `Set Main` / exit). Jika Roblox sempat mengubah XML lain selama 6 detik, `RestorePresetProperties` hanya mengembalikan 4 properti preset tanpa menimpa perubahan manual user. Backup korup otomatis dibersihkan (self-heal).
+- **Temporary Low-Spec AFK Launch:** Menyimpan recovery `.romulti-pending.bak` berisi `fpsCap:SHA256(preset)\n<originalXml>`, menerapkan `Graphics=1 / 30 FPS / ReducedMotion=true`, lalu memulihkan setelah 6 detik (atau saat startup / `Set Main` / exit). Jika Roblox sempat mengubah XML lain selama 6 detik, `RestorePresetProperties` hanya mengembalikan 4 properti preset tanpa menimpa perubahan manual user. Backup rusak dikarantina sebelum penulisan. Saat XML aktif hilang atau belum lengkap, backup yang valid dipertahankan dan pemulihan terjadwal mencoba lagi.
 - **Low-End Main Launch Preset:** Opsi `Off | G1·45 | G2·60 | G3·60` diterapkan permanen ke XML sebelum meluncurkan Main jika diaktifkan.
 
 ## 6. Disconnect/Crash Detector, Bookmarks, Hotkeys & Smart Layouts

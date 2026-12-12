@@ -4,14 +4,27 @@ tags:
   - romulti
   - changelog
   - releases
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # Changelog & Releases
 
 Kembali ke [[00 - RoMulti Home]] · Status aktif: [[01 - Current State]].
 
-## v1.4.0 (WIP — Uncommitted Lokal, Verified 80/80 Tests)
+## v1.4.1 (2026-12-12 — Current GitHub Release)
+- **Physical Input Guard & Fokus Anti-AFK:** `PhysicalInputMonitor` menjalankan hook `WH_KEYBOARD_LL`/`WH_MOUSE_LL` di thread message-pump khusus (`GetMessage`) agar input desktop & `SendInput` tidak pernah tersendat, mengabaikan `WM_KEYUP` & injected flags, hanya memasang hook jika ada target aktif non-DC, dan melaporkan kegagalan restore fokus dengan akurat.
+- **Atomic Graphics Recovery:** Mempertahankan backup valid selama XML aktif belum siap, mengarantina backup korup ke `.invalid-*`, dan mempertahankan pesan error karantina saat retry.
+- **Multi-Instance Log Watcher:** Pencocokan log multi-instance anti-stranding + tie-breaker deterministik, mempertahankan `PlaceId`/`DC` saat log lama di-prune, dan skip baris panjang >512 KB tanpa macet.
+- **Bookmarks & Core Isolation:** Role bookmark mengikuti PID/StartTime terverifikasi, Share link otomatis unlock klien lama sebelum membuka browser, isolasi Main mengikuti keberhasilan pembatasan AFK, dan power plan retry yang aman di `--cpu-cap-guard`.
+- **Simplifikasi Codebase:** Menghapus dead code & over-engineering (-322 LOC), menyatukan 16 koleksi per-PID menjadi `InstanceRuntimeState`, 5 segmented picker, 3 modal dialog, serta menyederhanakan `ThemeColor` & helper Win32.
+- **Verifikasi:** `test.ps1` **40/40 PASS**; build & paket x64 terverifikasi di `build/RoMulti-1.4.1-x64.zip`.
+
+## Audit lokal v1.4.0 (2026-12-12)
+- Build, pembuatan ZIP x64, instalasi baru, dan instalasi ulang lulus di folder sementara. Hash EXE terpasang sesuai hasil build.
+- 16 skenario dasar Anti-AFK dan sesi lulus dengan Win32 simulasi. Kasus tambahan menemukan masalah pada fokus, XML, bookmark, deteksi DC dan Performance Mode. Lihat [[03 - Pitfalls & Hard Constraints#Audit v1.4.0 — 2026-12-12]].
+- Pengujian audit terpisah dari hasil historis. Tidak ada uji dua klien langsung, pengiriman webhook, perubahan kode aplikasi, atau rilis baru.
+
+## v1.4.0 (Commit `c4ace54`)
 - **Performance Mode v2 (Low-End Boost):**
   - Windows **1ms Timer Resolution** (`timeBeginPeriod(1)`) + **High Performance Power Plan** dengan crash-safe auto-restore di `--cpu-cap-guard`.
   - Eksplisit matikan `EcoQoS` & set `MEMORY_PRIORITY_NORMAL` pada Roblox Main.
@@ -28,7 +41,7 @@ Kembali ke [[00 - RoMulti Home]] · Status aktif: [[01 - Current State]].
   - **Smart Layouts:** **Main + AFK Strip** (74%/26%) & **AFK → 2nd Monitor**.
 - **Dokumentasi & Memori:** Obsidian vault di `docs/obsidian/` + Antigravity rules/skill auto-context.
 
-## v1.3.1 (2026-12-11 — Commit `6b9e117`, Current GitHub Release)
+## v1.3.1 (2026-12-11 — Commit `6b9e117`)
 - **Fix `--cpu-cap-guard`:** Balasan `"ERR"` tidak lagi mematikan guard & mencabut cap/affinity/boost akun lain; tambah `Flush()`, timeout cold-start 5 detik, dan kill fallback di `CloseCpuGuard()`.
 - **Fix Anti-AFK Focus Handoff:** `AllowSetForegroundWindow` + fallback `AttachThreadInput` di `EnsureWindowFocused` & `RestoreBorrowedFocus` untuk pulse dari background/tray.
 - **Fix Tray Actions:** `UnlockAllAsync` & `TileAllWindows` kini membaca `_latestScan`.
