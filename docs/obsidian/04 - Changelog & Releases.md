@@ -11,7 +11,7 @@ updated: 2026-12-13
 
 Kembali ke [[00 - RoMulti Home]] · Status aktif: [[01 - Current State]].
 
-## v1.5.0 (2026-12-13 — Local `main`, Ready to Push/Release)
+## v1.5.0 (2026-12-13 — Current GitHub Release)
 - **In-App GitHub Self-Updater (`AppUpdater.cs`):**
   - Pengecekan otomatis ringan saat startup ke `NoOnesZ/RoMulti-RobloxInstance` (non-blocking, diam saat offline) + tombol manual **`Check for Updates`** di menu **Settings ▾** + tombol **`Update vX.Y.Z`** di bottom status bar saat ada rilis baru.
   - Download aset `.exe` (atau ekstrak `RoMulti.exe` dari `.zip` rilis) hanya dari host HTTPS GitHub allowlisted, validasi PE header `MZ`, rename-swap atomik (`RoMulti.exe` → `.old`, auto-rollback bila gagal), restart otomatis `--wait-pid <pid> --cleanup-old`, menjaga Registry & folder `Extensions` tetap utuh.

@@ -5,7 +5,7 @@ tags:
   - current-state
   - status
 updated: 2026-12-13
-version_released: 1.4.1
+version_released: 1.5.0
 version_working: 1.5.0
 ---
 
@@ -15,11 +15,11 @@ Kembali ke [[00 - RoMulti Home]].
 
 ## Snapshot Status (2026-12-13)
 
-- **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `main`, ahead of `origin/main` pending push/release)
+- **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `main`, synced with `origin/main`)
 - **Standalone Add-On Repo:** `D:\Roblox\Romulti\CloverEventWatcher` (v1.0.0)
-- **Latest GitHub Release:** **`v1.4.1`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.4.1
-- **Working Tree:** **`v1.5.0`** (Sistem **Extensions** native `.NET` DLL in-process + tab `Extensions` + installer GitHub Release / `.zip` lokal + **In-App GitHub Self-Updater** `AppUpdater.cs` + pemisahan standalone **Clover Event Watcher** v1.0.0).
-- **Latest Local Build:** `build/RoMulti.exe` (~379 KB, nol dep WinRT) & `build/RoMulti-1.5.0-x64.zip` (`test.ps1` **56/56 PASS**); `CloverEventWatcher/build/CloverEventWatcher-1.0.0.zip` (`test.ps1` **11/11 PASS** + E2E load/UI/uninstall PASS).
+- **Latest GitHub Release:** **`v1.5.0`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.5.0
+- **Working Tree:** Clean & released at **`v1.5.0`** (Sistem **Extensions** native `.NET` DLL in-process + tab `Extensions` + installer GitHub Release / `.zip` lokal + **In-App GitHub Self-Updater** `AppUpdater.cs` + pemisahan standalone **Clover Event Watcher** v1.0.0).
+- **Latest Local Build:** `build/RoMulti.exe` (`396,288` bytes, nol dep WinRT) & `build/RoMulti-1.5.0-x64.zip` (`test.ps1` **56/56 PASS**); `CloverEventWatcher/build/CloverEventWatcher-1.0.0.zip` (`test.ps1` **11/11 PASS** + E2E load/UI/uninstall PASS).
 
 ## Daftar File Source (`src/`)
 
