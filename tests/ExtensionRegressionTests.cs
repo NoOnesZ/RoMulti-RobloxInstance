@@ -30,6 +30,7 @@ namespace RoMulti
             Run("ExtensionManager isolates throwing extensions without affecting healthy addons", TestFaultyExtensionIsolated);
             Run("ExtensionFocusLock enforces non-blocking mutual exclusion", TestFocusLockMutualExclusion);
             Run("ExtensionHostContext refuses docked window and busy-lock borrows", TestHostFocusBorrowGuards);
+            Run("ExtensionManager runtime fault disposes extension and fires ExtensionFaulted", TestRuntimeFaultDisposesExtension);
             return _failures == 0 ? 0 : 1;
         }
 
@@ -509,6 +510,61 @@ namespace FaultyNs {
             finally
             {
                 held.Dispose();
+            }
+        }
+
+        private static void TestRuntimeFaultDisposesExtension()
+        {
+            string extRoot = Path.Combine(_workRoot, "mgr-rtfault-" + Guid.NewGuid().ToString("N"));
+            string rtFaultSrc = @"
+using System;
+using System.IO;
+using System.Windows;
+using RoMulti.Extensions;
+namespace RtFaultNs {
+    public sealed class RtFaultExt : IRoMultiExtension {
+        private IRoMultiHost _host;
+        public string Id { get { return ""rt-fault-addon""; } }
+        public string DisplayName { get { return ""RtFault""; } }
+        public string Version { get { return ""1.0.0""; } }
+        public bool HasActiveBackgroundWork { get { return true; } }
+        public void Initialize(IRoMultiHost host) {
+            _host = host;
+            File.WriteAllText(Path.Combine(host.ExtensionDataDir, ""rt.txt""), ""init"");
+            host.AntiAfkInstanceFocused += (pid, can) => { throw new InvalidOperationException(""rt-afk-boom""); };
+        }
+        public UIElement CreateView() { return null; }
+        public void OnActiveChanged(bool s) { }
+        public void Dispose() {
+            if (_host != null && Directory.Exists(_host.ExtensionDataDir))
+                File.AppendAllText(Path.Combine(_host.ExtensionDataDir, ""rt.txt""), ""|disposed"");
+        }
+    }
+}";
+            string zip = CompileTestAddonZip("rt-fault-addon", "1.0.0", "RtFaultAddon.dll", "RtFaultNs.RtFaultExt", rtFaultSrc);
+            string faultedId = null;
+            using (var mgr = new ExtensionManager(extRoot, (rec, dataDir) => new FakeHost { ExtensionDataDir = dataDir }, (l, m) => { }))
+            {
+                mgr.ExtensionFaulted += e => faultedId = e.Record.Id;
+                string err;
+                using (var staged = ExtensionInstaller.StageZipFile(zip, "rt.zip", null, out err))
+                {
+                    var entry = mgr.InstallOrUpdate(staged, out err);
+                    Assert(entry != null && entry.Status == ExtensionRuntimeStatus.Active, "Expected initial Active");
+                }
+
+                mgr.NotifyAntiAfkInstanceFocused(99, () => true);
+
+                var failed = mgr.Find("rt-fault-addon");
+                string marker = File.ReadAllText(Path.Combine(extRoot, "rt-fault-addon", "data", "rt.txt"));
+                Assert(failed.Status == ExtensionRuntimeStatus.Error && failed.Instance == null,
+                    "Expected faulted extension marked Error with null Instance");
+                Assert(marker.Contains("|disposed"),
+                    "Expected runtime fault to call Dispose() on faulted extension, got: " + marker);
+                Assert(!mgr.HasActiveBackgroundWork,
+                    "Expected faulted extension no longer reports active background work");
+                Assert(faultedId == "rt-fault-addon",
+                    "Expected ExtensionFaulted event to fire for rt-fault-addon");
             }
         }
     }

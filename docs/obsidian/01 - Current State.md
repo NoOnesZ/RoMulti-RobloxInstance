@@ -19,7 +19,7 @@ Kembali ke [[00 - RoMulti Home]].
 - **Standalone Add-On Repo:** `D:\Roblox\Romulti\CloverEventWatcher` (v1.0.0)
 - **Latest GitHub Release:** **`v1.4.1`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.4.1
 - **Working Tree:** **`v1.5.0`** (Sistem **Extensions** native `.NET` DLL in-process + tab `Extensions` + installer GitHub Release / `.zip` lokal + pemisahan standalone **Clover Event Watcher** v1.0.0).
-- **Latest Local Build:** `build/RoMulti.exe` (~372 KB, nol dep WinRT) & `build/RoMulti-1.5.0-x64.zip` (`test.ps1` **52/52 PASS**); `CloverEventWatcher/build/CloverEventWatcher-1.0.0.zip` (`test.ps1` **7/7 PASS** + E2E load/UI/uninstall PASS).
+- **Latest Local Build:** `build/RoMulti.exe` (~373 KB, nol dep WinRT) & `build/RoMulti-1.5.0-x64.zip` (`test.ps1` **53/53 PASS**); `CloverEventWatcher/build/CloverEventWatcher-1.0.0.zip` (`test.ps1` **11/11 PASS** + E2E load/UI/uninstall PASS).
 
 ## Daftar File Source (`src/`)
 

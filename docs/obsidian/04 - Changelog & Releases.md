@@ -20,7 +20,7 @@ Kembali ke [[00 - RoMulti Home]] · Status aktif: [[01 - Current State]].
 - **Standalone Clover Event Watcher Add-On (`D:\Roblox\Romulti\CloverEventWatcher` v1.0.0):**
   - Dipisah bersih dari `EventDetector/Legacy-Windows` menjadi proyek add-on mandiri siap rilis GitHub (`CloverEventWatcher-1.0.0.zip`), tanpa menambah ketergantungan WinRT/OCR ke `RoMulti.exe` inti (~372 KB).
   - Mempertahankan penuh WinRT 2-pass color-isolation OCR, DualAuto Kingdom/Jungle, 30+ rules Clover, Discord Rich Embed + screenshot, map-change / Clover Library alert, Smart Auto-Peek (via host `TryBorrowInstanceFocus`), `WakeChatOnAntiAfk` (via host `AntiAfkInstanceFocused`), serta tombol `Import Legacy Config...`.
-- **Verifikasi:** `RoMulti/test.ps1` **52/52 PASS**, `CloverEventWatcher/test.ps1` **7/7 PASS**, plus uji E2E load `CloverEventWatcher-1.0.0.zip` → render WPF `CloverView` → toggle Watcher → zero-lock Uninstall **PASS**.
+- **Verifikasi:** `RoMulti/test.ps1` **53/53 PASS**, `CloverEventWatcher/test.ps1` **11/11 PASS**, plus uji E2E load `CloverEventWatcher-1.0.0.zip` → render WPF `CloverView` → toggle Watcher → zero-lock Uninstall **PASS**.
 
 ## v1.4.1 (2026-12-12 — Current GitHub Release)
 - **Physical Input Guard & Fokus Anti-AFK:** `PhysicalInputMonitor` menjalankan hook `WH_KEYBOARD_LL`/`WH_MOUSE_LL` di thread message-pump khusus (`GetMessage`) agar input desktop & `SendInput` tidak pernah tersendat, mengabaikan `WM_KEYUP` & injected flags, hanya memasang hook jika ada target aktif non-DC, dan melaporkan kegagalan restore fokus dengan akurat.
