@@ -31,6 +31,9 @@ namespace RoMulti
             Run("ExtensionFocusLock enforces non-blocking mutual exclusion", TestFocusLockMutualExclusion);
             Run("ExtensionHostContext refuses docked window and busy-lock borrows", TestHostFocusBorrowGuards);
             Run("ExtensionManager runtime fault disposes extension and fires ExtensionFaulted", TestRuntimeFaultDisposesExtension);
+            Run("AppUpdater selects .exe or .zip GitHub release asset and parses release notes", TestAppUpdaterReleaseParsing);
+            Run("AppUpdater validates PE header and extracts RoMulti.exe from release zip", TestAppUpdaterPeValidationAndZipExtract);
+            Run("AppUpdater atomic rename-swap and --cleanup-old deletion", TestAppUpdaterAtomicSwapAndCleanupOld);
             return _failures == 0 ? 0 : 1;
         }
 
@@ -566,6 +569,86 @@ namespace RtFaultNs {
                 Assert(faultedId == "rt-fault-addon",
                     "Expected ExtensionFaulted event to fire for rt-fault-addon");
             }
+        }
+
+        private static byte[] MakeFakePeBytes(int size, byte fill)
+        {
+            byte[] data = new byte[size];
+            data[0] = (byte)'M';
+            data[1] = (byte)'Z';
+            for (int i = 2; i < size; i++) data[i] = fill;
+            return data;
+        }
+
+        private static void TestAppUpdaterReleaseParsing()
+        {
+            string bothJson = "{\"tag_name\":\"v1.6.0\",\"html_url\":\"https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.6.0\",\"body\":\"Bug fixes and speed boost\",\"assets\":[{\"name\":\"RoMulti-1.6.0-x64.zip\",\"browser_download_url\":\"https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/download/v1.6.0/RoMulti-1.6.0-x64.zip\"},{\"name\":\"RoMulti-1.6.0-x64.exe\",\"browser_download_url\":\"https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/download/v1.6.0/RoMulti-1.6.0-x64.exe\"}]}";
+            var r1 = AppUpdater.ParseReleaseJson(bothJson, "1.5.0");
+            Assert(r1.Error == null && r1.IsUpdateAvailable && r1.LatestVersion == "1.6.0" &&
+                !r1.AssetIsZip && r1.DownloadUrl.EndsWith(".exe") &&
+                r1.ReleaseNotes.Contains("speed boost"),
+                "Expected .exe asset preferred when both .exe and .zip exist");
+
+            string zipOnlyJson = "{\"tag_name\":\"v1.6.0\",\"html_url\":\"https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.6.0\",\"body\":\"\",\"assets\":[{\"name\":\"RoMulti-1.6.0-x64.zip\",\"browser_download_url\":\"https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/download/v1.6.0/RoMulti-1.6.0-x64.zip\"}]}";
+            var r2 = AppUpdater.ParseReleaseJson(zipOnlyJson, "1.5.0");
+            Assert(r2.Error == null && r2.IsUpdateAvailable && r2.AssetIsZip && r2.DownloadUrl.EndsWith(".zip"),
+                "Expected fallback to .zip asset when no .exe is attached");
+
+            var rSame = AppUpdater.ParseReleaseJson(bothJson, "1.6.0");
+            Assert(rSame.Error == null && !rSame.IsUpdateAvailable,
+                "Expected no update when already on 1.6.0");
+
+            string badHostJson = "{\"tag_name\":\"v1.6.0\",\"assets\":[{\"name\":\"RoMulti-1.6.0-x64.exe\",\"browser_download_url\":\"https://evil.example/RoMulti.exe\"}]}";
+            var rBad = AppUpdater.ParseReleaseJson(badHostJson, "1.5.0");
+            Assert(!string.IsNullOrEmpty(rBad.Error), "Expected untrusted asset host to fail");
+        }
+
+        private static void TestAppUpdaterPeValidationAndZipExtract()
+        {
+            string badFile = Path.Combine(_workRoot, "not-pe.exe");
+            File.WriteAllBytes(badFile, new byte[80000]);
+            string err;
+            Assert(!AppUpdater.ValidateExecutableFile(badFile, out err), "Expected missing MZ header rejected");
+
+            string tinyFile = Path.Combine(_workRoot, "tiny-pe.exe");
+            File.WriteAllBytes(tinyFile, MakeFakePeBytes(1024, 1));
+            Assert(!AppUpdater.ValidateExecutableFile(tinyFile, out err), "Expected tiny PE (<64KB) rejected");
+
+            byte[] validPe = MakeFakePeBytes(90000, 0x42);
+            string goodZip = CreateZip("romulti-rel", new Dictionary<string, byte[]>
+            {
+                { "RoMulti/RoMulti.exe", validPe },
+                { "RoMulti/README.md", Encoding.UTF8.GetBytes("hi") }
+            });
+            string extractedExe = Path.Combine(_workRoot, "extracted-" + Guid.NewGuid().ToString("N") + ".exe");
+            Assert(AppUpdater.ExtractExeFromReleaseZip(goodZip, extractedExe, out err) && err == null,
+                "Expected valid RoMulti.exe extracted from zip: " + err);
+            Assert(AppUpdater.ValidateExecutableFile(extractedExe, out err),
+                "Expected extracted exe to pass PE validation: " + err);
+        }
+
+        private static void TestAppUpdaterAtomicSwapAndCleanupOld()
+        {
+            string dir = Path.Combine(_workRoot, "swap-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            string currentExe = Path.Combine(dir, "RoMulti.exe");
+            string stagedExe = Path.Combine(dir, "RoMulti.exe.new");
+            File.WriteAllBytes(currentExe, MakeFakePeBytes(90000, 0x11));
+            File.WriteAllBytes(stagedExe, MakeFakePeBytes(90000, 0x22));
+
+            string oldExe;
+            string err;
+            Assert(AppUpdater.ApplyStagedExeSwap(currentExe, stagedExe, out oldExe, out err) && err == null,
+                "Expected atomic swap to succeed: " + err);
+            Assert(File.Exists(currentExe) && File.ReadAllBytes(currentExe)[2] == 0x22,
+                "Expected currentExe to contain new binary bytes");
+            Assert(File.Exists(oldExe) && File.ReadAllBytes(oldExe)[2] == 0x11,
+                "Expected oldExe backup to contain previous binary bytes");
+
+            AppUpdater.CleanupOldExecutable(currentExe);
+            Assert(!File.Exists(oldExe), "Expected CleanupOldExecutable to delete .old file");
+            Assert(Program.HasFlagArg(new[] { "--wait-pid", "123", "--cleanup-old" }, "--cleanup-old"),
+                "Expected Program.HasFlagArg to detect --cleanup-old");
         }
     }
 }

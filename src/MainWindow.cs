@@ -142,6 +142,10 @@ namespace RoMulti
         private TextBlock _statusAntiAfkText;
         private Border _activityDrawer;
         private Button _activityToggleBtn;
+        private Button _statusUpdateBtn;
+        private Button _checkUpdateBtn;
+        private AppUpdateInfo _availableAppUpdate;
+        private bool _appUpdateBusy;
         private Forms.NotifyIcon _trayIcon;
         private Forms.ToolStripMenuItem _trayAutoUnlockItem;
         private Forms.ToolStripMenuItem _trayAntiAfkItem;
@@ -279,6 +283,7 @@ namespace RoMulti
             string error = await Task.Run(() => RobloxGraphicsSettings.RestorePendingPreset());
             if (error != null && !_closed) Log("WARN", error);
             InitializeExtensionsHost();
+            AwaitUi(CheckAppUpdateAsync(silent: true));
             await RefreshAsync(allowAutoActions: _autoUnlockToggle.IsChecked == true, forceHandleScan: true);
             AfkOptimizer.TrimSelfWorkingSet();
         }
@@ -936,6 +941,12 @@ namespace RoMulti
             adminBtn.IsEnabled = !isAdmin;
             adminBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; RestartAsAdmin(); };
             stack.Children.Add(MakeEqualPairGrid(trayBtn, adminBtn, 8, new Thickness(0, 6, 0, 0)));
+
+            _checkUpdateBtn = CreateButton("Check for Updates (v" + Program.Version + ")", BgElevated, AccentBlue, BorderSubtle);
+            _checkUpdateBtn.Margin = new Thickness(0, 6, 0, 0);
+            _checkUpdateBtn.ToolTip = "Check GitHub Releases (NoOnesZ/RoMulti-RobloxInstance) and update RoMulti in-app";
+            _checkUpdateBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; AwaitUi(CheckAppUpdateAsync(silent: false)); };
+            stack.Children.Add(_checkUpdateBtn);
 
             var settingsScroll = new ScrollViewer
             {
@@ -1744,6 +1755,16 @@ namespace RoMulti
 
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
+            _statusUpdateBtn = CreateButton("Update", StatusGreenBg, StatusGreen, StatusGreen);
+            _statusUpdateBtn.Padding = new Thickness(10, 2, 10, 2);
+            _statusUpdateBtn.Margin = new Thickness(0, 0, 6, 0);
+            _statusUpdateBtn.FontSize = 11.5;
+            _statusUpdateBtn.FontWeight = FontWeights.SemiBold;
+            _statusUpdateBtn.Visibility = Visibility.Collapsed;
+            _statusUpdateBtn.ToolTip = "A newer RoMulti release is available on GitHub — click to update & restart";
+            _statusUpdateBtn.Click += (s, e) => AwaitUi(PromptAndApplyAppUpdateAsync(_availableAppUpdate));
+            right.Children.Add(_statusUpdateBtn);
+
             var optRamBtn = CreateButton("Optimize RAM", BgElevated, TealAccent, BorderSubtle);
             optRamBtn.Padding = new Thickness(10, 2, 10, 2);
             optRamBtn.Margin = new Thickness(0, 0, 6, 0);
@@ -1761,6 +1782,180 @@ namespace RoMulti
 
             bar.Child = MakeHeaderGrid(left, right, new Thickness(0));
             return bar;
+        }
+
+        private async Task CheckAppUpdateAsync(bool silent)
+        {
+            if (_closed || _appUpdateBusy) return;
+            _appUpdateBusy = true;
+            if (_checkUpdateBtn != null)
+            {
+                _checkUpdateBtn.IsEnabled = false;
+                _checkUpdateBtn.Content = "Checking GitHub...";
+            }
+            try
+            {
+                var info = await AppUpdater.CheckForUpdateAsync(CancellationToken.None);
+                if (_closed) return;
+
+                if (!string.IsNullOrEmpty(info.Error))
+                {
+                    if (!silent)
+                    {
+                        var open = MessageBox.Show(
+                            this,
+                            "Could not check for updates:\n" + info.Error + "\n\nOpen the GitHub Releases page in your browser?",
+                            "Check for Updates",
+                            MessageBoxButton.YesNo,
+                            MessageBoxImage.Warning);
+                        if (open == MessageBoxResult.Yes)
+                            OpenUrlSafely(info.ReleasePageUrl ?? AppUpdater.ReleasesPageUrl);
+                    }
+                    return;
+                }
+
+                if (info.IsUpdateAvailable)
+                {
+                    _availableAppUpdate = info;
+                    if (_statusUpdateBtn != null)
+                    {
+                        _statusUpdateBtn.Content = "Update v" + info.LatestVersion;
+                        _statusUpdateBtn.Visibility = Visibility.Visible;
+                    }
+                    Log("INFO", "New RoMulti release available on GitHub: v" + info.LatestVersion + ".");
+                    if (!silent)
+                    {
+                        _appUpdateBusy = false;
+                        await PromptAndApplyAppUpdateAsync(info);
+                        return;
+                    }
+                }
+                else if (!silent)
+                {
+                    MessageBox.Show(
+                        this,
+                        "RoMulti v" + Program.Version + " is already up to date (latest on GitHub: v" + info.LatestVersion + ").",
+                        "RoMulti Up to Date",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
+            }
+            finally
+            {
+                _appUpdateBusy = false;
+                if (_checkUpdateBtn != null && !_closed)
+                {
+                    _checkUpdateBtn.IsEnabled = true;
+                    _checkUpdateBtn.Content = _availableAppUpdate != null
+                        ? ("Update Available (v" + _availableAppUpdate.LatestVersion + ")")
+                        : ("Check for Updates (v" + Program.Version + ")");
+                }
+            }
+        }
+
+        private async Task PromptAndApplyAppUpdateAsync(AppUpdateInfo info)
+        {
+            if (_closed || _appUpdateBusy || info == null || !info.IsUpdateAvailable) return;
+
+            string notes = info.ReleaseNotes ?? "";
+            if (notes.Length > 550) notes = notes.Substring(0, 550).TrimEnd() + "...";
+            string prompt = string.Format(
+                "A new version of RoMulti is available on GitHub.\n\nCurrent: v{0}\nLatest:  v{1}\n\n{2}\n\nDownload and restart RoMulti now? (Your settings and installed Extensions will be preserved.)",
+                Program.Version,
+                info.LatestVersion,
+                string.IsNullOrWhiteSpace(notes) ? "Download directly from GitHub Releases." : notes);
+
+            if (MessageBox.Show(this, prompt, "Update RoMulti to v" + info.LatestVersion, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+
+            _appUpdateBusy = true;
+            if (_statusUpdateBtn != null)
+            {
+                _statusUpdateBtn.IsEnabled = false;
+                _statusUpdateBtn.Content = "Updating...";
+            }
+            if (_checkUpdateBtn != null) _checkUpdateBtn.IsEnabled = false;
+
+            string stagedExe = null;
+            try
+            {
+                string currentExe = Process.GetCurrentProcess().MainModule.FileName;
+                string exeDir = System.IO.Path.GetDirectoryName(currentExe);
+                Log("INFO", "Downloading RoMulti v" + info.LatestVersion + " from GitHub...");
+                stagedExe = await AppUpdater.DownloadAndStageExeAsync(info, exeDir, CancellationToken.None);
+                if (_closed) return;
+
+                string oldExe;
+                string swapErr;
+                if (!AppUpdater.ApplyStagedExeSwap(currentExe, stagedExe, out oldExe, out swapErr))
+                {
+                    Log("WARN", "Self-update swap failed: " + swapErr);
+                    var open = MessageBox.Show(
+                        this,
+                        "Could not replace RoMulti.exe in this folder:\n" + swapErr + "\n\nOpen the GitHub Release page to download manually?",
+                        "Update Failed",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning);
+                    if (open == MessageBoxResult.Yes)
+                        OpenUrlSafely(info.ReleasePageUrl ?? AppUpdater.ReleasesPageUrl);
+                    return;
+                }
+
+                stagedExe = null;
+                int currentPid = Process.GetCurrentProcess().Id;
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = currentExe,
+                    Arguments = "--wait-pid " + currentPid + " --cleanup-old",
+                    UseShellExecute = false
+                });
+                _isExiting = true;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                if (!string.IsNullOrEmpty(stagedExe))
+                {
+                    try { if (System.IO.File.Exists(stagedExe)) System.IO.File.Delete(stagedExe); } catch { }
+                }
+                if (!_closed)
+                {
+                    Log("ERR", "App update failed: " + ex.Message);
+                    var open = MessageBox.Show(
+                        this,
+                        "Download failed:\n" + ex.Message + "\n\nOpen the GitHub Release page instead?",
+                        "Update Failed",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning);
+                    if (open == MessageBoxResult.Yes)
+                        OpenUrlSafely(info.ReleasePageUrl ?? AppUpdater.ReleasesPageUrl);
+                }
+            }
+            finally
+            {
+                _appUpdateBusy = false;
+                if (!_closed)
+                {
+                    if (_statusUpdateBtn != null)
+                    {
+                        _statusUpdateBtn.IsEnabled = true;
+                        _statusUpdateBtn.Content = "Update v" + info.LatestVersion;
+                    }
+                    if (_checkUpdateBtn != null) _checkUpdateBtn.IsEnabled = true;
+                }
+            }
+        }
+
+        private static void OpenUrlSafely(string url)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || !ExtensionInstaller.IsAllowedDownloadUri(uri))
+                return;
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true });
+            }
+            catch { }
         }
 
         private void ToggleActivityDrawer()

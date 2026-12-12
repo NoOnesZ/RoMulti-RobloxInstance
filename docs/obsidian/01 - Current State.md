@@ -15,11 +15,11 @@ Kembali ke [[00 - RoMulti Home]].
 
 ## Snapshot Status (2026-12-13)
 
-- **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `feat/extensions-system`, ready to finish/merge)
+- **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `main`, ahead of `origin/main` pending push/release)
 - **Standalone Add-On Repo:** `D:\Roblox\Romulti\CloverEventWatcher` (v1.0.0)
 - **Latest GitHub Release:** **`v1.4.1`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.4.1
-- **Working Tree:** **`v1.5.0`** (Sistem **Extensions** native `.NET` DLL in-process + tab `Extensions` + installer GitHub Release / `.zip` lokal + pemisahan standalone **Clover Event Watcher** v1.0.0).
-- **Latest Local Build:** `build/RoMulti.exe` (~373 KB, nol dep WinRT) & `build/RoMulti-1.5.0-x64.zip` (`test.ps1` **53/53 PASS**); `CloverEventWatcher/build/CloverEventWatcher-1.0.0.zip` (`test.ps1` **11/11 PASS** + E2E load/UI/uninstall PASS).
+- **Working Tree:** **`v1.5.0`** (Sistem **Extensions** native `.NET` DLL in-process + tab `Extensions` + installer GitHub Release / `.zip` lokal + **In-App GitHub Self-Updater** `AppUpdater.cs` + pemisahan standalone **Clover Event Watcher** v1.0.0).
+- **Latest Local Build:** `build/RoMulti.exe` (~379 KB, nol dep WinRT) & `build/RoMulti-1.5.0-x64.zip` (`test.ps1` **56/56 PASS**); `CloverEventWatcher/build/CloverEventWatcher-1.0.0.zip` (`test.ps1` **11/11 PASS** + E2E load/UI/uninstall PASS).
 
 ## Daftar File Source (`src/`)
 
@@ -46,6 +46,7 @@ Kembali ke [[00 - RoMulti Home]].
 | `ExtensionManager.cs` | Loader DLL in-memory (`Assembly.Load(File.ReadAllBytes(...))`), `AssemblyResolve`, isolasi fault per add-on, eager `Initialize` / lazy `CreateView`, dan deteksi `PendingRestart`. |
 | `ExtensionHostContext.cs` | Implementasi `IRoMultiHost` + `ExtensionFocusLock` bersama `AntiAfkKeeper` dan `TryBorrowInstanceFocus` (dilindungi `IsDocked` & `PhysicalInputMonitor`). |
 | `MainWindow.Extensions.cs` | Tab `Extensions` (master-detail), modal Add via link GitHub / `.zip` lokal, konfirmasi trust, cek update, uninstall, dan restart handoff (`--wait-pid`). |
+| `AppUpdater.cs` | In-app GitHub Releases self-updater (`NoOnesZ/RoMulti-RobloxInstance`): cek diam-diam saat startup + tombol manual di `Settings ▾`, pill `Update vX.Y.Z` di status bar, download `.exe`/`.zip` HTTPS allowlisted, validasi PE `MZ`, rename-swap atomik `.old` + auto-rollback, dan `--cleanup-old` saat restart. |
 
 ## Registry Keys (`HKCU\Software\RoMulti`)
 

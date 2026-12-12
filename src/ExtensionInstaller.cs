@@ -563,7 +563,7 @@ namespace RoMulti
             }
         }
 
-        private static void EnsureTls12()
+        internal static void EnsureTls12()
         {
             try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; }
             catch { }
@@ -610,7 +610,7 @@ namespace RoMulti
             throw new InvalidOperationException("Too many HTTP redirects while contacting GitHub.");
         }
 
-        private static async Task<string> FetchStringWithAllowlistedRedirectsAsync(string url, CancellationToken ct)
+        internal static async Task<string> FetchStringWithAllowlistedRedirectsAsync(string url, CancellationToken ct)
         {
             using (var client = CreateGitHubClient())
             using (var resp = await SendWithAllowlistedRedirectsAsync(client, url, ct).ConfigureAwait(false))
@@ -621,7 +621,7 @@ namespace RoMulti
             }
         }
 
-        private static async Task DownloadFileWithAllowlistedRedirectsAsync(string url, string destinationPath, CancellationToken ct)
+        internal static async Task DownloadFileWithAllowlistedRedirectsAsync(string url, string destinationPath, CancellationToken ct)
         {
             using (var client = CreateGitHubClient())
             using (var resp = await SendWithAllowlistedRedirectsAsync(client, url, ct).ConfigureAwait(false))
