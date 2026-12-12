@@ -87,6 +87,17 @@ namespace RoMulti
                     else Dispatcher.BeginInvoke((Action)(() => { if (!_closed) Log(lvl, msg); }));
                 });
 
+            _extensionManager.ExtensionFaulted += _ =>
+            {
+                if (_closed) return;
+                Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    if (_closed) return;
+                    RebuildExtensionsSidebar();
+                    RefreshSelectedExtensionView();
+                }));
+            };
+
             _extensionManager.LoadInstalledRegistry();
             _extensionManager.InitializeAllEnabled();
             if (_selectedExtensionId == null && _extensionManager.Extensions.Count > 0)

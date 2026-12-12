@@ -40,11 +40,14 @@ namespace RoMulti
         private readonly Func<InstalledExtensionRecord, string, IRoMultiHost> _hostFactory;
         private readonly Action<string, string> _log;
         private readonly List<ManagedExtension> _extensions = new List<ManagedExtension>();
+        private readonly object _listLock = new object();
         private readonly HashSet<string> _previouslyLoadedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Assembly> _loadedAssembliesById = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Assembly> _companionAssemblies = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         private readonly object _resolveLock = new object();
         private bool _disposed;
+
+        public event Action<ManagedExtension> ExtensionFaulted;
 
         public ExtensionManager(
             string extensionsRoot,
@@ -57,21 +60,27 @@ namespace RoMulti
             AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
         }
 
+        private List<ManagedExtension> SnapshotExtensions()
+        {
+            lock (_listLock)
+                return _extensions.ToList();
+        }
+
         public IReadOnlyList<ManagedExtension> Extensions
         {
-            get { return _extensions.AsReadOnly(); }
+            get { return SnapshotExtensions().AsReadOnly(); }
         }
 
         public bool HasAnyPendingRestart
         {
-            get { return _extensions.Any(e => e.Status == ExtensionRuntimeStatus.PendingRestart || (e.Record != null && e.Record.PendingRestart)); }
+            get { return SnapshotExtensions().Any(e => e.Status == ExtensionRuntimeStatus.PendingRestart || (e.Record != null && e.Record.PendingRestart)); }
         }
 
         public bool HasActiveBackgroundWork
         {
             get
             {
-                foreach (var entry in _extensions.ToList())
+                foreach (var entry in SnapshotExtensions())
                 {
                     if (entry.Status != ExtensionRuntimeStatus.Active || entry.Instance == null) continue;
                     try
@@ -90,14 +99,15 @@ namespace RoMulti
         public ManagedExtension Find(string id)
         {
             if (string.IsNullOrWhiteSpace(id)) return null;
-            return _extensions.FirstOrDefault(e => e.Record != null && string.Equals(e.Record.Id, id, StringComparison.OrdinalIgnoreCase));
+            lock (_listLock)
+                return _extensions.FirstOrDefault(e => e.Record != null && string.Equals(e.Record.Id, id, StringComparison.OrdinalIgnoreCase));
         }
 
         public void LoadInstalledRegistry()
         {
-            _extensions.Clear();
             var records = ExtensionInstaller.LoadRegistry(_extensionsRoot);
             bool clearedRestart = false;
+            var loaded = new List<ManagedExtension>();
             foreach (var rec in records)
             {
                 if (rec == null || string.IsNullOrWhiteSpace(rec.Id)) continue;
@@ -106,21 +116,26 @@ namespace RoMulti
                     rec.PendingRestart = false;
                     clearedRestart = true;
                 }
-                _extensions.Add(new ManagedExtension
+                loaded.Add(new ManagedExtension
                 {
                     Record = rec,
-                    Status = rec.Enabled ? ExtensionRuntimeStatus.Disabled : ExtensionRuntimeStatus.Disabled
+                    Status = ExtensionRuntimeStatus.Disabled
                 });
+            }
+            lock (_listLock)
+            {
+                _extensions.Clear();
+                _extensions.AddRange(loaded);
             }
             if (clearedRestart)
             {
-                ExtensionInstaller.SaveRegistry(_extensionsRoot, _extensions.Select(e => e.Record).ToList());
+                ExtensionInstaller.SaveRegistry(_extensionsRoot, loaded.Select(e => e.Record).ToList());
             }
         }
 
         public void InitializeAllEnabled()
         {
-            foreach (var entry in _extensions.ToList())
+            foreach (var entry in SnapshotExtensions())
             {
                 if (entry.Record == null || !entry.Record.Enabled)
                 {
@@ -164,7 +179,7 @@ namespace RoMulti
             if (existing == null)
             {
                 existing = new ManagedExtension { Record = record };
-                _extensions.Add(existing);
+                lock (_listLock) _extensions.Add(existing);
             }
             else
             {
@@ -246,7 +261,10 @@ namespace RoMulti
             if (!ExtensionInstaller.UninstallPackage(_extensionsRoot, id, out error))
                 return false;
 
-            if (entry != null) _extensions.Remove(entry);
+            if (entry != null)
+            {
+                lock (_listLock) _extensions.Remove(entry);
+            }
             _log("INFO", "Uninstalled extension '" + id + "'.");
             return true;
         }
@@ -273,7 +291,7 @@ namespace RoMulti
 
         public void NotifyActiveSelection(string selectedId)
         {
-            foreach (var entry in _extensions.ToList())
+            foreach (var entry in SnapshotExtensions())
             {
                 if (entry.Status != ExtensionRuntimeStatus.Active || entry.Instance == null) continue;
                 bool isSelected = !string.IsNullOrEmpty(selectedId) &&
@@ -292,7 +310,7 @@ namespace RoMulti
         public void NotifyInstancesUpdated(IReadOnlyList<ExtensionInstanceSnapshot> snapshot)
         {
             var safeList = snapshot ?? new List<ExtensionInstanceSnapshot>().AsReadOnly();
-            foreach (var entry in _extensions.ToList())
+            foreach (var entry in SnapshotExtensions())
             {
                 if (entry.Status != ExtensionRuntimeStatus.Active) continue;
                 var events = entry.Host as IExtensionHostEvents;
@@ -311,7 +329,7 @@ namespace RoMulti
         public void NotifyThemeChanged(ExtensionThemePalette palette)
         {
             if (palette == null) return;
-            foreach (var entry in _extensions.ToList())
+            foreach (var entry in SnapshotExtensions())
             {
                 if (entry.Status != ExtensionRuntimeStatus.Active) continue;
                 var events = entry.Host as IExtensionHostEvents;
@@ -329,7 +347,7 @@ namespace RoMulti
 
         public void NotifyAntiAfkInstanceFocused(int pid, Func<bool> canContinue)
         {
-            foreach (var entry in _extensions.ToList())
+            foreach (var entry in SnapshotExtensions())
             {
                 if (canContinue != null && !canContinue()) break;
                 if (entry.Status != ExtensionRuntimeStatus.Active) continue;
@@ -350,7 +368,7 @@ namespace RoMulti
         {
             if (_disposed) return;
             _disposed = true;
-            foreach (var entry in _extensions.ToList())
+            foreach (var entry in SnapshotExtensions())
             {
                 DisposeInstanceSafely(entry);
             }
@@ -419,8 +437,14 @@ namespace RoMulti
         {
             entry.ErrorMessage = string.IsNullOrWhiteSpace(reason) ? "Unknown extension error." : reason;
             entry.Status = ExtensionRuntimeStatus.Error;
+            DisposeInstanceSafely(entry);
             string name = entry.Record != null ? entry.Record.Name : "Extension";
             _log("ERR", string.Format("[{0}] {1}", name, entry.ErrorMessage));
+            var faulted = ExtensionFaulted;
+            if (faulted != null)
+            {
+                try { faulted(entry); } catch { }
+            }
         }
 
         private void DisposeInstanceSafely(ManagedExtension entry)
@@ -443,7 +467,7 @@ namespace RoMulti
         {
             try
             {
-                ExtensionInstaller.SaveRegistry(_extensionsRoot, _extensions.Select(e => e.Record).ToList());
+                ExtensionInstaller.SaveRegistry(_extensionsRoot, SnapshotExtensions().Select(e => e.Record).ToList());
             }
             catch (Exception ex)
             {
@@ -472,7 +496,7 @@ namespace RoMulti
                 if (_companionAssemblies.TryGetValue(simpleName, out cached))
                     return cached;
 
-                foreach (var entry in _extensions.ToList())
+                foreach (var entry in SnapshotExtensions())
                 {
                     if (entry.Record == null || string.IsNullOrWhiteSpace(entry.Record.Id)) continue;
                     string candidate = Path.Combine(_extensionsRoot, entry.Record.Id, "app", simpleName + ".dll");
