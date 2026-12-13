@@ -705,21 +705,33 @@ namespace RoMulti
 
                     long downloaded = 0;
                     byte[] buffer = new byte[81920];
-                    using (linked.Register(() => { try { resp.Dispose(); } catch { } }))
-                    using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                    using (var dst = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    try
                     {
-                        int read;
-                        while ((read = await src.ReadAsync(buffer, 0, buffer.Length, linked).ConfigureAwait(false)) > 0)
+                        using (linked.Register(() => { try { resp.Dispose(); } catch { } }))
+                        using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                        using (var dst = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None))
                         {
-                            downloaded += read;
-                            if (downloaded > MaxUncompressedBytes)
-                                throw new InvalidOperationException("Downloaded archive exceeds 25 MB limit.");
-                            dst.Write(buffer, 0, read);
+                            int read;
+                            while ((read = await src.ReadAsync(buffer, 0, buffer.Length, linked).ConfigureAwait(false)) > 0)
+                            {
+                                downloaded += read;
+                                if (downloaded > MaxUncompressedBytes)
+                                    throw new InvalidOperationException("Downloaded archive exceeds 25 MB limit.");
+                                dst.Write(buffer, 0, read);
+                            }
                         }
                     }
+                    catch
+                    {
+                        if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+                        if (timeoutCts.IsCancellationRequested)
+                            throw new TimeoutException("Download timed out after 60 seconds.");
+                        throw;
+                    }
 
-                    linked.ThrowIfCancellationRequested();
+                    if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+                    if (timeoutCts.IsCancellationRequested)
+                        throw new TimeoutException("Download timed out after 60 seconds.");
                     if (expectedLen.HasValue && downloaded != expectedLen.Value)
                         throw new IOException(string.Format("Download incomplete ({0} of {1} bytes received).", downloaded, expectedLen.Value));
                 }

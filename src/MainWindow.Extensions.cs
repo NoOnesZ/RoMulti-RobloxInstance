@@ -740,7 +740,7 @@ namespace RoMulti
             {
                 Log("INFO", "Checking GitHub updates for " + entry.Record.Name + "...");
                 var check = await ExtensionInstaller.CheckForUpdateAsync(entry.Record.RepoUrl, entry.Record.Version, _shutdownCts.Token);
-                if (_closed) return;
+                if (_closed || _extensionManager == null || _extensionManager.Find(id) == null) return;
 
                 if (!string.IsNullOrEmpty(check.Error))
                 {
@@ -760,8 +760,10 @@ namespace RoMulti
 
                 Log("INFO", string.Format("Downloading {0} v{1}...", entry.Record.Name, check.LatestVersion));
                 var staged = await ExtensionInstaller.StageFromAllowedZipUrlAsync(check.DownloadUrl, entry.Record.RepoUrl, _shutdownCts.Token);
-                if (!_closed) ConfirmAndInstallStagedPackage(staged, expectedExtensionId: id);
-                else staged.Dispose();
+                if (!_closed && _extensionManager != null && _extensionManager.Find(id) != null)
+                    ConfirmAndInstallStagedPackage(staged, expectedExtensionId: id);
+                else
+                    staged.Dispose();
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)

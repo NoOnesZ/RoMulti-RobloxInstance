@@ -75,19 +75,46 @@ namespace RoMulti
             return TimeSpan.FromSeconds(totalSec);
         }
 
-        public static uint GetSystemIdleMs()
+        private static bool TryReadLastInputTick(out uint tick)
         {
             var lii = new NativeMethods.LASTINPUTINFO();
             lii.cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.LASTINPUTINFO));
             if (NativeMethods.GetLastInputInfo(ref lii))
             {
-                uint rawIdle = unchecked((uint)Environment.TickCount - lii.dwTime);
+                tick = lii.dwTime;
+                return true;
+            }
+            tick = 0;
+            return false;
+        }
+
+        private static void PreserveSyntheticIdleOrigin(DateTime idleOriginBefore, bool hadPreTick, uint preTick, bool hadPhysicalInput)
+        {
+            if (hadPhysicalInput) return;
+            uint postTick;
+            if (!TryReadLastInputTick(out postTick)) return;
+            if (hadPreTick && postTick == preTick) return;
+
+            lock (SyntheticIdleLock)
+            {
+                _preservedIdleOriginUtc = idleOriginBefore;
+                _lastSyntheticBorrowInputTick = postTick;
+                _hasSyntheticBorrowTick = true;
+            }
+        }
+
+        public static uint GetSystemIdleMs()
+        {
+            uint tick;
+            if (TryReadLastInputTick(out tick))
+            {
+                uint rawIdle = unchecked((uint)Environment.TickCount - tick);
                 lock (SyntheticIdleLock)
                 {
                     if (_hasSyntheticBorrowTick)
                     {
-                        uint deltaFromBorrow = unchecked(lii.dwTime - _lastSyntheticBorrowInputTick);
-                        if (deltaFromBorrow <= 450u)
+                        uint deltaFromBorrow = unchecked(tick - _lastSyntheticBorrowInputTick);
+                        if (deltaFromBorrow <= 32u)
                         {
                             double preservedMs = (DateTime.UtcNow - _preservedIdleOriginUtc).TotalMilliseconds;
                             if (preservedMs >= rawIdle)
@@ -195,6 +222,11 @@ namespace RoMulti
                 return result;
             }
 
+            uint preIdleMs = GetSystemIdleMs();
+            DateTime idleOriginBeforePulse = DateTime.UtcNow.AddMilliseconds(-preIdleMs);
+            uint preTick;
+            bool hadPreTick = TryReadLastInputTick(out preTick);
+
             using (var activity = new PhysicalInputMonitor())
             {
                 if (!activity.IsAvailable)
@@ -204,8 +236,15 @@ namespace RoMulti
                     return result;
                 }
 
-                return ExecutePulseCore(targetInstances, mode, allowMainRole, cancellation,
-                    activity, expectedForeground, originalOwner, result, onInstanceFocused);
+                try
+                {
+                    return ExecutePulseCore(targetInstances, mode, allowMainRole, cancellation,
+                        activity, expectedForeground, originalOwner, result, onInstanceFocused);
+                }
+                finally
+                {
+                    PreserveSyntheticIdleOrigin(idleOriginBeforePulse, hadPreTick, preTick, activity.HasPhysicalInput());
+                }
             }
         }
 
@@ -224,6 +263,8 @@ namespace RoMulti
 
             uint preIdleMs = GetSystemIdleMs();
             DateTime idleOriginBeforeBorrow = DateTime.UtcNow.AddMilliseconds(-preIdleMs);
+            uint preTick;
+            bool hadPreTick = TryReadLastInputTick(out preTick);
 
             uint targetOwner;
             if (NativeMethods.GetWindowThreadProcessId(hwnd, out targetOwner) == 0 || targetOwner != (uint)pid)
@@ -289,20 +330,7 @@ namespace RoMulti
 
                     // Preserve the user's real idle origin across synthetic SendInput calls made inside
                     // BorrowWindowFocus so periodic extension peeks do not starve Anti-AFK or sibling scouts.
-                    if (!activity.HasPhysicalInput())
-                    {
-                        var postLii = new NativeMethods.LASTINPUTINFO();
-                        postLii.cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.LASTINPUTINFO));
-                        if (NativeMethods.GetLastInputInfo(ref postLii))
-                        {
-                            lock (SyntheticIdleLock)
-                            {
-                                _preservedIdleOriginUtc = idleOriginBeforeBorrow;
-                                _lastSyntheticBorrowInputTick = postLii.dwTime;
-                                _hasSyntheticBorrowTick = true;
-                            }
-                        }
-                    }
+                    PreserveSyntheticIdleOrigin(idleOriginBeforeBorrow, hadPreTick, preTick, activity.HasPhysicalInput());
                 }
                 return completed;
             }

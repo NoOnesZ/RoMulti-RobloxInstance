@@ -490,12 +490,17 @@ namespace RoMulti
                 Assembly asm;
                 lock (_listLock)
                 {
-                    if (!_loadedAssembliesById.TryGetValue(entry.Record.Id, out asm))
-                    {
-                        byte[] bytes = File.ReadAllBytes(dllPath);
-                        asm = Assembly.Load(bytes);
-                        _loadedAssembliesById[entry.Record.Id] = asm;
-                    }
+                    _loadedAssembliesById.TryGetValue(entry.Record.Id, out asm);
+                }
+                if (asm == null)
+                {
+                    // Load outside _listLock to avoid AB-BA deadlock with ResolveAssemblyInternal (_resolveLock -> _listLock).
+                    byte[] bytes = File.ReadAllBytes(dllPath);
+                    asm = Assembly.Load(bytes);
+                }
+                lock (_listLock)
+                {
+                    _loadedAssembliesById[entry.Record.Id] = asm;
                     entry.LoadedInCurrentSession = true;
                     _previouslyLoadedIds.Add(entry.Record.Id);
                 }

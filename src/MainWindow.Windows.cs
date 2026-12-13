@@ -156,7 +156,6 @@ namespace RoMulti
 
             bool autoMin = _afkAutoMinimizeToggle != null && _afkAutoMinimizeToggle.IsChecked == true;
             bool autoResize = _afkAutoResizeToggle != null && _afkAutoResizeToggle.IsChecked == true;
-            IntPtr fg = NativeMethods.GetForegroundWindow();
 
             var size = _afkWindowSize;
             foreach (var inst in scanned.Where(x => x.Role == InstanceRole.AfkSaver))
@@ -170,7 +169,7 @@ namespace RoMulti
                     // Capture normal pre-AFK bounds once before shrinking or minimizing so Set Main restores cleanly.
                     CapturePreAfkWindowStateIfNormal(window.Handle, inst.ProcessId);
 
-                    if (autoMin && window.Handle != fg && !window.IsMinimized &&
+                    if (autoMin && window.Handle != NativeMethods.GetForegroundWindow() && !window.IsMinimized &&
                         !_autoMinimizedAfkWindows.Contains(window.Handle))
                     {
                         bool minimized = await Task.Run(() => AfkOptimizer.MinimizeWindowNoActivate(inst.ProcessId, window.Handle));
@@ -850,15 +849,13 @@ namespace RoMulti
                     RobloxHandleEngine.TuckBehindWindow(previous, hostHwnd);
             }
 
-            // Capture original window bounds before modifying position/size.
+            // Capture original normal window bounds via GetWindowPlacement BEFORE restoring/docking
+            // so minimized windows never save iconic (-32000,-32000) coords and maximized windows preserve normal size.
             if (!_savedWindowStates.ContainsKey(hwnd))
             {
                 bool wasMaximized = NativeMethods.IsZoomed(hwnd);
                 NativeMethods.RECT origRect;
-                if (NativeMethods.IsIconic(hwnd))
-                    RobloxHandleEngine.RestoreIfMinimizedOrMaximized(hwnd);
-
-                if (NativeMethods.GetWindowRect(hwnd, out origRect))
+                if (NativeMethods.TryGetNormalWindowRect(hwnd, out origRect))
                 {
                     _savedWindowStates[hwnd] = new SavedWindowState
                     {
@@ -1101,16 +1098,25 @@ namespace RoMulti
                     _savedWindowStates.Remove(previous);
                     if (IsWindowOwnedBy(previous, previousPid) && NativeMethods.IsWindow(previous) && !NativeMethods.IsIconic(previous))
                     {
+                        var vScreen = System.Windows.Forms.SystemInformation.VirtualScreen;
                         int w = Math.Max(320, saved.Bounds.Right - saved.Bounds.Left);
                         int h = Math.Max(200, saved.Bounds.Bottom - saved.Bounds.Top);
-                        NativeMethods.SetWindowPos(
-                            previous,
-                            IntPtr.Zero,
-                            saved.Bounds.Left,
-                            saved.Bounds.Top,
-                            w,
-                            h,
-                            NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+                        int left = saved.Bounds.Left;
+                        int top = saved.Bounds.Top;
+                        bool offScreen = left + w <= vScreen.Left + 40 || left >= vScreen.Right - 40 ||
+                                         top + h <= vScreen.Top + 40 || top >= vScreen.Bottom - 40;
+                        if (offScreen)
+                        {
+                            var wa = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                            w = Math.Min(w, wa.Width);
+                            h = Math.Min(h, wa.Height);
+                            left = wa.Left + Math.Max(0, (wa.Width - w) / 2);
+                            top = wa.Top + Math.Max(0, (wa.Height - h) / 2);
+                        }
+
+                        uint flags = NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE;
+                        if (!saved.WasMaximized) flags |= NativeMethods.SWP_ASYNCWINDOWPOS;
+                        NativeMethods.SetWindowPos(previous, IntPtr.Zero, left, top, w, h, flags);
                         if (saved.WasMaximized)
                             NativeMethods.ShowWindow(previous, NativeMethods.SW_MAXIMIZE);
                     }
