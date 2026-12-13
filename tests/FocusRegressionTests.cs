@@ -34,10 +34,12 @@ namespace RoMulti
         private static bool minimized;
 
         internal static uint FakeIdleMs = 5000;
+        internal static uint? FixedLastInputTick;
         public static void Reset(int testCase)
         {
             Scenario=testCase;
             FakeIdleMs = 5000;
+            FixedLastInputTick = null;
             Switched = UserMoved = false;
             foreground = new IntPtr(20);
             activated = null; keyStarted = null; cursor = new POINT(); minimized = false;
@@ -73,7 +75,13 @@ namespace RoMulti
         public static bool IsMouseTransparentLayeredWindow(IntPtr hwnd){return Scenario==8 && hwnd==new IntPtr(40);}
 
         public static short GetAsyncKeyState(int vk){return 0;}
-        public static bool GetLastInputInfo(ref LASTINPUTINFO info){info.dwTime=unchecked((uint)Environment.TickCount-FakeIdleMs); return true;}
+        public static bool GetLastInputInfo(ref LASTINPUTINFO info)
+        {
+            info.dwTime = FixedLastInputTick.HasValue
+                ? FixedLastInputTick.Value
+                : unchecked((uint)Environment.TickCount - FakeIdleMs);
+            return true;
+        }
         public static bool PeekMessage(out MSG msg, IntPtr window, uint min, uint max, uint remove){msg=new MSG(); return false;}
         public static bool GetCursorPos(out POINT point){point=cursor;return true;}
         public static bool UserMovedDuringPulse()
@@ -232,8 +240,33 @@ namespace RoMulti
                 "BorrowWindowFocus activates target, restores foreground, and preserves pre-borrow idle across synthetic SendInput");
 
             // Second scout right after first borrow must NOT be starved by synthetic SendInput
-            bool secondBorrowed = AntiAfkKeeper.BorrowWindowFocus(new IntPtr(11), 11, 15000, canContinue => canContinue());
+            AntiAfkKeeper.ResetSyntheticIdleTrackingForTest();
+            uint baseTick = unchecked((uint)Environment.TickCount);
+            NativeMethods.FixedLastInputTick = unchecked(baseTick - 30000u);
+            bool borrowedExact = AntiAfkKeeper.BorrowWindowFocus(new IntPtr(10), 10, 15000, canContinue =>
+            {
+                NativeMethods.FixedLastInputTick = unchecked(baseTick - 150u);
+                return canContinue();
+            });
+            bool secondBorrowed = borrowedExact && AntiAfkKeeper.BorrowWindowFocus(new IntPtr(11), 11, 15000, canContinue => canContinue());
             Check(secondBorrowed, "Second consecutive BorrowWindowFocus is not starved by first borrow's synthetic input");
+
+            // Real physical user input 100ms after BorrowWindowFocus must NOT stay misclassified as idle
+            NativeMethods.FixedLastInputTick = unchecked(baseTick - 50u);
+            Check(AntiAfkKeeper.GetSystemIdleMs() < 15000,
+                "Real user input 100ms after BorrowWindowFocus clears synthetic idle preservation");
+
+            // ExecutePulse preserves pre-pulse idle across synthetic SendInput so a subsequent Main pulse is not starved
+            NativeMethods.Reset(0);
+            AntiAfkKeeper.ResetSyntheticIdleTrackingForTest();
+            NativeMethods.FixedLastInputTick = unchecked((uint)Environment.TickCount - 150000u);
+            var afkPulse = AntiAfkKeeper.ExecutePulse(new[] { first }, AntiAfkMode.ClickOnly, false, false,
+                default(System.Threading.CancellationToken),
+                (pid, canContinue) => { NativeMethods.FixedLastInputTick = unchecked((uint)Environment.TickCount); });
+            var mainClient = new RobloxInstanceInfo { ProcessId = 11, WindowHandle = new IntPtr(11), Role = InstanceRole.Main };
+            var mainPulse = AntiAfkKeeper.ExecutePulse(new[] { mainClient }, AntiAfkMode.ClickOnly, true, true);
+            Check(afkPulse.PulsedCount == 1 && !mainPulse.DeferredBecauseUserBusy && mainPulse.PulsedCount == 1,
+                "ExecutePulse preserves real idle origin so follow-up Main Anti-AFK is not deferred");
         }
     }
 }

@@ -1042,16 +1042,16 @@ namespace RoMulti
                 else if (restrict && saved == null && targetMask != sysMaskVal)
                 {
                     string command = string.Format("A|{0}|{1}|{2}|{3}", pid, created, sysMaskVal, targetMask);
-                    if (RegisterGuardChange(command, out error))
+                    if (!RegisterGuardChange(command, out error))
+                        return false;
+
+                    RestrictedAffinity[pid] = new AffinityChange
                     {
-                        RestrictedAffinity[pid] = new AffinityChange
-                        {
-                            Created = created,
-                            Original = sysMaskVal,
-                            Applied = targetMask,
-                            IsMainIsolation = isMainIsolation
-                        };
-                    }
+                        Created = created,
+                        Original = sysMaskVal,
+                        Applied = targetMask,
+                        IsMainIsolation = isMainIsolation
+                    };
                 }
                 else if (!restrict)
                 {
@@ -1114,6 +1114,7 @@ namespace RoMulti
             {
                 RestrictedAffinity.Remove(pid);
                 ForgetGuardChange("A-|" + pid);
+                ForgetGuardChange("P-|" + pid);
                 CpuJob job;
                 if (AfkJobsByPid.TryGetValue(pid, out job))
                 {

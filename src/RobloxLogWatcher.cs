@@ -423,6 +423,7 @@ namespace RoMulti
             Uri uri;
             if (!Uri.TryCreate(trimmed, UriKind.Absolute, out uri)) return false;
             if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo)) return false;
 
             string host = uri.Host ?? string.Empty;
             bool validHost =

@@ -169,6 +169,13 @@ namespace RoMulti
             RobloxLogWatcher.TryGetState(tie2.ProcessId, out pB, out dB, out rB, out aB);
             Check(!string.IsNullOrEmpty(pA) && !string.IsNullOrEmpty(pB) && pA != pB,
                 "Identical StartTime ticks attach distinct logs to both clients");
+
+            Check(RobloxLogWatcher.IsValidDiscordWebhookUrl("https://discord.com/api/webhooks/123456789/token"),
+                "IsValidDiscordWebhookUrl accepts standard Discord webhook URL");
+            Check(!RobloxLogWatcher.IsValidDiscordWebhookUrl("https://discord.com:8443/api/webhooks/123456789/token"),
+                "IsValidDiscordWebhookUrl rejects non-default port");
+            Check(!RobloxLogWatcher.IsValidDiscordWebhookUrl("https://user:pass@discord.com/api/webhooks/123456789/token"),
+                "IsValidDiscordWebhookUrl rejects URL with UserInfo");
         }
 
         private static void CheckBookmarkRoles()

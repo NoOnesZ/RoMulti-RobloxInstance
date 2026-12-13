@@ -65,10 +65,24 @@ namespace RoMulti
                 int attempts = waitedForPrevious ? 15 : 1;
                 for (int i = 0; i < attempts; i++)
                 {
-                    mutex = new Mutex(true, AppMutexName, out createdNew);
+                    try
+                    {
+                        mutex = new Mutex(true, AppMutexName, out createdNew);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // Existing mutex is owned by an elevated RoMulti instance; retry during --wait-pid
+                        // handoff or fall through to the "already running" dialog.
+                        createdNew = false;
+                        mutex = null;
+                    }
+
                     if (createdNew) break;
-                    mutex.Dispose();
-                    mutex = null;
+                    if (mutex != null)
+                    {
+                        mutex.Dispose();
+                        mutex = null;
+                    }
                     if (i + 1 < attempts) Thread.Sleep(200);
                 }
 

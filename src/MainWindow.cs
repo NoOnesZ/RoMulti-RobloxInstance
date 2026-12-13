@@ -1806,7 +1806,7 @@ namespace RoMulti
             }
             try
             {
-                var info = await AppUpdater.CheckForUpdateAsync(CancellationToken.None);
+                var info = await AppUpdater.CheckForUpdateAsync(_shutdownCts.Token);
                 if (_closed) return;
 
                 if (!string.IsNullOrEmpty(info.Error))
@@ -1893,7 +1893,7 @@ namespace RoMulti
                 string currentExe = Process.GetCurrentProcess().MainModule.FileName;
                 string exeDir = System.IO.Path.GetDirectoryName(currentExe);
                 Log("INFO", "Downloading RoMulti v" + info.LatestVersion + " from GitHub...");
-                stagedExe = await AppUpdater.DownloadAndStageExeAsync(info, exeDir, CancellationToken.None);
+                stagedExe = await AppUpdater.DownloadAndStageExeAsync(info, exeDir, _shutdownCts.Token);
                 if (_closed) return;
 
                 string oldExe;
@@ -1920,6 +1920,7 @@ namespace RoMulti
                     MessageBox.Show(this, "Could not start the updated RoMulti executable. Your previous version has been restored.", "Update Rolled Back", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 if (!_closed)
@@ -2391,7 +2392,7 @@ namespace RoMulti
                         _trayIcon.ShowBalloonTip(3500, "RoMulti — Instance Closed", crashMsg, Forms.ToolTipIcon.Warning);
                     RobloxLogWatcher.SendDiscordAlertAsync(_discordWebhookUrl, "RoMulti — Crash / Exit Alert", crashMsg);
                 }
-                if (st.AppliedAfkProfile || st.IsolatedMain)
+                if (st.AppliedAfkProfile || st.IsolatedMain || st.BoostedStartTime.HasValue)
                     AfkOptimizer.ReleaseJobForDeadPid(kv.Key);
                 _instanceStates.Remove(kv.Key);
             }
@@ -2898,14 +2899,13 @@ namespace RoMulti
 
         private async Task ToggleRoleForPidAsync(int pid)
         {
-            var target = FindInstanceByPid(pid);
-            if (target == null) return;
-
             await _updateGate.WaitAsync();
             try
             {
                 InstanceRuntimeState st;
                 if (_closed || !_instanceStates.TryGetValue(pid, out st) || !st.Role.HasValue) return;
+                var target = FindInstanceByPid(pid);
+                if (target == null) return;
                 InstanceRole newRole = st.Role.Value == InstanceRole.AfkSaver
                     ? InstanceRole.Main : InstanceRole.AfkSaver;
                 CancelAntiAfkPulse();
@@ -3067,9 +3067,10 @@ namespace RoMulti
                 }
                 else
                 {
-                    Log("OK", string.Format(
-                        "Optimized RoMulti RAM (~{0:0} MB freed). Launch Roblox to trim game RAM too.",
-                        freedSelf));
+                    string extra = _latestScan.Count > 0
+                        ? "No background Roblox accounts to trim."
+                        : "Launch Roblox to trim game RAM too.";
+                    Log("OK", string.Format("Optimized RoMulti RAM (~{0:0} MB freed). {1}", freedSelf, extra));
                     btnLabel = freedSelf >= 1.0 ? string.Format("RoMulti -{0:0} MB ✓", freedSelf) : "RAM OK ✓";
                 }
 
@@ -3747,12 +3748,13 @@ namespace RoMulti
             };
 
             var menu = new Forms.ContextMenuStrip();
-            menu.Items.Add("Open RoMulti", null, (s, e) => Dispatcher.Invoke(RestoreFromTray));
+            menu.Items.Add("Open RoMulti", null, (s, e) => Dispatcher.Invoke(() => { if (!_closed) RestoreFromTray(); }));
 
             bool autoUnlockOn = _autoUnlockToggle != null && _autoUnlockToggle.IsChecked == true;
             _trayAutoUnlockItem = new Forms.ToolStripMenuItem(autoUnlockOn ? "Auto-Unlock: ON" : "Auto-Unlock: OFF");
             _trayAutoUnlockItem.Click += (s, e) => Dispatcher.Invoke(() =>
             {
+                if (_closed) return;
                 _autoUnlockToggle.IsChecked = !(_autoUnlockToggle.IsChecked == true);
             });
             menu.Items.Add(_trayAutoUnlockItem);
@@ -3761,25 +3763,27 @@ namespace RoMulti
             _trayAntiAfkItem = new Forms.ToolStripMenuItem(antiAfkOn ? "Pause Anti-AFK" : "Resume Anti-AFK");
             _trayAntiAfkItem.Click += (s, e) => Dispatcher.Invoke(() =>
             {
+                if (_closed) return;
                 _antiAfkEnabledToggle.IsChecked = !(_antiAfkEnabledToggle.IsChecked == true);
             });
             menu.Items.Add(_trayAntiAfkItem);
 
             menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("Launch AFK (Graphics 1 · 30 FPS)", null, (s, e) => Dispatcher.Invoke(() => AwaitUi(LaunchNewRobloxAsync(forceLowSpec: true))));
-            menu.Items.Add("Unlock All Now", null, (s, e) => Dispatcher.Invoke(() => AwaitUi(UnlockAllAsync())));
-            menu.Items.Add("Trim AFK RAM Now", null, (s, e) => Dispatcher.Invoke(() => AwaitUi(OptimizeRamNowAsync())));
-            menu.Items.Add("Tile Roblox Windows", null, (s, e) => Dispatcher.Invoke(() => TileAllWindows(TileLayout.AutoGrid)));
-            menu.Items.Add("Main + AFK Strip Layout", null, (s, e) => Dispatcher.Invoke(() => TileAllWindows(TileLayout.MainAndAfkStrip)));
+            menu.Items.Add("Launch AFK (Graphics 1 · 30 FPS)", null, (s, e) => Dispatcher.Invoke(() => { if (!_closed) AwaitUi(LaunchNewRobloxAsync(forceLowSpec: true)); }));
+            menu.Items.Add("Unlock All Now", null, (s, e) => Dispatcher.Invoke(() => { if (!_closed) AwaitUi(UnlockAllAsync()); }));
+            menu.Items.Add("Trim AFK RAM Now", null, (s, e) => Dispatcher.Invoke(() => { if (!_closed) AwaitUi(OptimizeRamNowAsync()); }));
+            menu.Items.Add("Tile Roblox Windows", null, (s, e) => Dispatcher.Invoke(() => { if (!_closed) TileAllWindows(TileLayout.AutoGrid); }));
+            menu.Items.Add("Main + AFK Strip Layout", null, (s, e) => Dispatcher.Invoke(() => { if (!_closed) TileAllWindows(TileLayout.MainAndAfkStrip); }));
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Exit RoMulti", null, (s, e) => Dispatcher.Invoke(() =>
             {
+                if (_closed) return;
                 _isExiting = true;
                 Close();
             }));
 
             _trayIcon.ContextMenuStrip = menu;
-            _trayIcon.DoubleClick += (s, e) => Dispatcher.Invoke(RestoreFromTray);
+            _trayIcon.DoubleClick += (s, e) => Dispatcher.Invoke(() => { if (!_closed) RestoreFromTray(); });
         }
 
         private void UpdateAutoUnlockVisual(bool enabled)
@@ -3815,6 +3819,7 @@ namespace RoMulti
 
         private async void RestoreFromTray()
         {
+            if (_closed) return;
             bool wasMinimized = WindowState == WindowState.Minimized;
             Show();
             WindowState = WindowState.Normal;

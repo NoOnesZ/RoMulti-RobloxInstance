@@ -445,6 +445,38 @@ namespace RoMulti
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WINDOWPLACEMENT
+        {
+            public int length;
+            public int flags;
+            public int showCmd;
+            public POINT ptMinPosition;
+            public POINT ptMaxPosition;
+            public RECT rcNormalPosition;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+        public static bool TryGetNormalWindowRect(IntPtr hwnd, out RECT rect)
+        {
+            rect = new RECT();
+            if (hwnd == IntPtr.Zero) return false;
+            var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)) };
+            if (GetWindowPlacement(hwnd, ref wp))
+            {
+                int w = wp.rcNormalPosition.Right - wp.rcNormalPosition.Left;
+                int h = wp.rcNormalPosition.Bottom - wp.rcNormalPosition.Top;
+                if (w >= 120 && h >= 80 && wp.rcNormalPosition.Left > -16000 && wp.rcNormalPosition.Top > -16000)
+                {
+                    rect = wp.rcNormalPosition;
+                    return true;
+                }
+            }
+            return !IsIconic(hwnd) && GetWindowRect(hwnd, out rect) && rect.Left > -16000 && rect.Top > -16000;
+        }
+
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
