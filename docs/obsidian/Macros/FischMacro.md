@@ -1,0 +1,85 @@
+---
+title: FischMacro
+tags:
+  - romulti
+  - macro
+  - extension
+  - fisch
+  - wpf
+updated: 2026-12-14
+version: 1.0.0
+path: D:\Roblox\FischMacro
+---
+
+# FischMacro
+
+Branch of [[06 - Macros Hub]].
+
+> [!INFO] Summary
+> Automated fishing macro for Roblox **Fisch** (Windows x64 WPF, `.NET Framework 4.8`, C# 5) running purely externally (pixel capture + 0ms Win32 `SendInput`, **zero injection**). Runs as a standalone app (`FischMacro.exe`) or installs manually as a RoMulti extension (`FischMacro-Extension-1.0.0.zip`).
+
+## Identity & Build Artifacts
+
+| Item | Value |
+| :--- | :--- |
+| **Extension ID** | `fisch-macro` (`apiVersion: 1`) |
+| **Entry Assembly** | `FischMacro.dll` (`FischMacro.FischExtension`) |
+| **Project Path** | `D:\Roblox\FischMacro` |
+| **Standalone App** | `D:\Roblox\FischMacro\build\FischMacro.exe` (~333 KB) |
+| **RoMulti Extension DLL** | `D:\Roblox\FischMacro\build\FischMacro.dll` (~333 KB) |
+| **RoMulti Extension ZIP** | `D:\Roblox\FischMacro\build\FischMacro-Extension-1.0.0.zip` (~118.5 KB) |
+| **User Local Config** | `D:\Roblox\FischMacro\build\fischmacro-config.json` (**never overwrite during testing**) |
+| **Build & Test Status** | `/warn:4 /warnaserror` **0 warnings**, `FischMacroTests` **27/27 PASS** |
+
+## Source Layout (`D:\Roblox\FischMacro\src\`)
+
+| File | Primary Responsibility |
+| :--- | :--- |
+| `Program.cs` | Standalone WPF entry point (`980×770`), minimal window chrome, Always-on-Top & Dark/Light theme toggles. |
+| `FischExtension.cs` | `IRoMultiExtension` v1 adapter so FischMacro loads in RoMulti's **Extensions** tab. |
+| `FischMacroView.cs` | Main 3-tab UI (**Quick Fish**, **Color Lab**, **Advanced**), control header (`F6`/`F8`/`F9`), Live Tracking Monitor + Activity Log toggles, rod filter, and interactive Color Lab workflow. |
+| `UiTheme.cs` | Dark/Light palettes, custom 6px `ScrollBar` (`XamlReader.Parse`), themed `ComboBox`, `Expander`, `MakeSearchInput`, `MakeSectionEyebrow`, and UI component factories. |
+| `AreaOverlayWindow.cs` | Red Fish Box calibration overlay (`F8`), Freeze & Crop (`F9`), 11×11 magnifier Screen Color Picker, and **`ManageCustomRodsWindow`** (`Choose Visible Custom UI Rods`) modal. |
+| `MacroEngine.cs` | Main state machine loop (`IDLE` → `CASTING` → `SHAKING` → `FISHING` → `POST_CATCH`), natural hold-cast, shake (`Auto-Reel` / `Nav (\ + Enter)` / `Click Shake`), anti-stall recast watchdog, and emergency stop. |
+| `FishingTracker.cs` | Bar tracker & PD braking physics (`ColorCluster`, `DualEdgeSpan`, `HollowDualEdge`, `HollowContrast`, `FindAdaptiveContrastSliderBox`, `IsForeignSlashVfx`, `ComputePdControl`, `DetectShakeCircle`). |
+| `BarImageAnalyzer.cs` | Color Lab screenshot analyzer: unquantized median RGB extraction, solid & hollow dual-edge bar detection, full-height + protrusion Fish Line detection, auto-tolerance calibration, `TestWithLiveTracker` (100% normal + simulated 45% dimmed), and annotated preview. |
+| `RodOcrDetector.cs` | WinRT OCR on Roblox hotbar to detect equipped rod name and map it to the Custom UI catalog or `Default UI`. |
+| `RodCatalog.cs` & `RodCatalogData.cs` | Catalog of `Default UI` + ~84 Fischipedia Custom UI rods/skins (calibrated colors including `Fabulous Rod`, `Astraeus Serenade`, `Onirifalx`, `Polaris Serenade`, etc.) + color & fuzzy OCR matchers. |
+| `MacroConfig.cs` | JSON persistence (`fischmacro-config.json`), safety invariant sanitization (`PdClamp > Deadzone`), and Custom UI visibility filtering (`FilterCustomUiRods`, `VisibleCustomRodNames`, `IsCustomUiRodVisible`, `EnsureCustomUiRodVisible`). |
+| `NativeMethods.cs` | Win32 screen capture, DPI-aware cursor/screen metrics, and 0ms `SendInput` P/Invoke. |
+
+## Core Architecture & Technical Methods
+
+### 1. Dim-Proof, Aura-Proof & Slash-VFX-Proof Bar Tracking (`FishingTracker.cs`)
+- **Foreign Slash VFX Immunity (`ComputeRodHueEnvelope` + `IsForeignSlashVfx`):** Filters out vivid foreign-hue slash flashes (Rage/Peppermint **RED**, Piercing/Trident **DARK BLUE**, Spooky **GREEN**) before bar & target tracking, with VFX gap bridging up to `42px`.
+- **Self-Calibrating Median Contrast Box (`FindAdaptiveContrastSliderBox`):** Computes per-column vertical median RGB (naturally erasing diagonal `\` / `/` slashes) against a live darkest-35% outer track baseline so semi-transparent dimmed bars (`#4F4D47`, `#5A4638`, `#4F6B4E`) and 3-slash lilac buff halos (`Fabulous Rod`) stay locked with **0 `ArrowFallback` teleports** (verified across all 254 frames of `Fabulous Rod Ability.gif`).
+- **Hollow & Dual-Edge Bar Support:** Supports two-color hollow bars (`DualEdgeSpan`, e.g. `Astraeus Serenade`), single-color hollow bars (`HollowDualEdge`), and dimmed contrast fallback (`HollowContrast`) down to 45% brightness.
+- **Target vs Control Bar Disambiguation:** Chromaticity competition (`targetCloseToBox`), `maxScale = 1.08` cap on TargetLine, wide-run rejection (`rejectRunWiderThan = 26`), and empty-screen guard clearing ghost TargetLines after catch.
+
+### 2. Center-Lock PD Braking Physics & Natural Dwell
+- **Calibrated Braking Deceleration:** `accel = 0.96 * FrameWidth`, `46ms` predictive lead, `boxVelAlpha >= 0.65`, immediate braking reversal (`isBrakingReversal` ~18ms), and tight extreme-corner `BoundaryLeft/Right` guards (`overshoot +34.8px → +3.5px`).
+- **Natural Cadence:** Adaptive minimum dwell prevents 90Hz click spam when the fish line is centered on the control bar.
+
+### 3. Focused UI & Custom UI Visibility Filter (`FischMacroView.cs` + `AreaOverlayWindow.cs`)
+- **Choose Visible Custom UI Rods (`Choose UIs...` / `Shown X/84`):** 2-column checklist modal with color swatches, search, `Select All` / `Clear All` / `Active Only` / `Show All`. `Default UI` & `[Mine]` always remain visible; hidden rods automatically unhide if selected via OCR or Color Lab.
+- **Supercharged Color Lab (Tab 2):**
+  - **Quick Input:** `Freeze & Crop (F9)`, **`Snap Red Box`** (1-click capture of calibrated `F8` Red Fish Box), `Paste (Ctrl+V)`, `Open PNG...`, `OCR Name`, and **`Re-Auto`**.
+  - **Smart Detection:** Extracts Fish Line (via full vertical span + top/bottom protrusion so outer track borders and `<`/`>` arrows never steal it) before sampling bar colors.
+  - **Live Tracker Verification:** Every loaded image or color/tolerance edit immediately runs `FishingTracker` at **100% normal** and **simulated 45% dimmed** brightness (`Simulate 45% Dimmed Bar` toggle + green/accent/amber live status banner).
+  - **Tuning & Save:** Inline `Line Tol`, `Bar Tol`, `FPS`, `Contrast` controls, plus **`Apply to Active`** (updates active rod directly) and **`Save New`**.
+
+## FischMacro-Specific Pitfalls & Hard Constraints
+- **Strict C# 5 + Zero Warnings:** `build.ps1` compiles with `/warn:4 /warnaserror` using `.NET Framework 4.x` `csc.exe`. All core files are explicitly listed in `$coreSources` inside `build.ps1`.
+- **Pure Black (`#000000`) Swatch Handling:** Rods such as `Onirifalx`, `Chrysalis`, `Duskwire`, and `Sword of Darkness` have `TargetLineColor = 0` (`#000000`). `RodProfile.ToHex(0)` returns `"None"`, so Color Lab, eyedropper, and Quick Fish legends must explicitly render `#000000` as solid black.
+- **Default `ArrowColor = 0` in Color Lab:** Newly extracted Color Lab profiles default `ArrowColor = 0` to prevent dimmed-bar `ArrowFallback` collisions.
+- **Process & Config Safety:** Always check `Get-Process -Name FischMacro` before building (never kill user processes without permission), and never overwrite `D:\Roblox\FischMacro\build\fischmacro-config.json` during UI tests.
+
+## Build & Verification
+```powershell
+powershell -ExecutionPolicy Bypass -File 'D:\Roblox\FischMacro\build.ps1'
+```
+Generated outputs:
+- `D:\Roblox\FischMacro\build\FischMacro.exe`
+- `D:\Roblox\FischMacro\build\FischMacro.dll`
+- `D:\Roblox\FischMacro\build\FischMacro-Extension-1.0.0.zip`
+- Automatically runs `FischMacroTests.exe` (**27/27 PASS**).

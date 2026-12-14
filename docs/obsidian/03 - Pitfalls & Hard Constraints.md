@@ -5,59 +5,59 @@ tags:
   - constraints
   - pitfalls
   - lessons-learned
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # Pitfalls & Hard Constraints
 
-Kembali ke [[00 - RoMulti Home]] · Lihat juga [[02 - Architecture & Methods]].
+Back to [[00 - RoMulti Home]] · See also [[02 - Architecture & Methods]].
 
-> [!CAUTION] Wajib Dibaca Sebelum Mengubah Kode
-> Semua poin di bawah ini berasal dari bug nyata atau batasan teknis yang sudah pernah terjadi. Jangan dilanggar.
+> [!CAUTION] Must Read Before Modifying Code
+> Every item below comes from a real bug or hard technical constraint encountered in this project. Never violate these rules.
 
 ## 1. Compiler & Shell Constraints
-- **Ketat C# 5 (`csc.exe` .NET Framework 4.0.30319):**
-  - **DILARANG** memakai syntax C# 6+: `?.`, `$""` string interpolation, `out var`, `is Type var`, expression-bodied members, atau named arguments sebelum positional `ref`/`out`.
-  - Gunakan `string.Format(...)`, `if (x != null)`, dan argumen posisional untuk parameter `out`/`ref`.
+- **Strictly C# 5 (`csc.exe` .NET Framework 4.0.30319):**
+  - **FORBIDDEN** C# 6+ syntax: `?.`, `$""` string interpolation, `out var`, `is Type var`, expression-bodied members, or named arguments before positional `ref`/`out`.
+  - Use `string.Format(...)`, `if (x != null)`, and positional arguments for `out`/`ref` parameters.
 - **Windows PowerShell 5.1:**
-  - **DILARANG** memakai `&&` atau `||`; pakai `;` dan cek `$LASTEXITCODE`.
-  - Jangan pakai `@(...)` single-element dalam assignment `if` untuk splatting `csc.exe` (ter-unwrap menjadi `string` → `CS2007`); bangun satu array `$cscArgs`.
+  - **FORBIDDEN** `&&` or `||`; use `;` and check `$LASTEXITCODE`.
+  - Do not use `@(...)` single-element array assignment inside `if` when splatting `csc.exe` (unwraps to `string` → `CS2007`); build a single `$cscArgs` array.
 
-## 2. Anti-Cheat & Keamanan Proses Roblox
-- **ZERO Injection & ZERO Memory Editing:** Jangan pernah menyuntikkan DLL, hook D3D11, atau menulis memori `RobloxPlayerBeta.exe`. Gunakan hanya Win32 API standar + `GlobalBasicSettings_13.xml` + Registry Windows.
-- **Jangan Bergantung pada Rendering FastFlags (`ClientAppSettings.json`):** Roblox sudah menerapkan allowlist ketat sehingga sebagian besar FFlag grafis diabaikan.
-- **Jangan Set `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`:** Job Object CPU cap tidak boleh mematikan Roblox ketika RoMulti ditutup/crash.
-- **Jangan Kirim `WM_CLOSE` ke Roblox:** `WM_CLOSE` memicu Roblox Systray relaunch (`[FLog::Systray]`) yang mengirim sinyal `ROBLOX_singletonEvent` dan ikut menutup semua instance Roblox lain! Selalu verifikasi `ProcessName == "RobloxPlayerBeta"` lalu `Process.Kill()`.
-- **Jangan Set `SetParent` ke Window Roblox:** Mematahkan Direct3D11 swapchain & Shift-Lock; docking wajib via `SetWindowPos`.
-- **Jangan Bunuh Proses User Saat Build/Test:** Jangan pernah `Kill` `RobloxPlayerBeta.exe` atau `RoMulti.exe` milik user. Jika `RoMulti.exe` terkunci saat build, output ke `build\RoMulti.exe` atau rename sementara ke `*.bak`.
+## 2. Anti-Cheat & Roblox Process Safety
+- **ZERO Injection & ZERO Memory Editing:** Never inject DLLs, hook D3D11, or write memory in `RobloxPlayerBeta.exe`. Use only standard Win32 APIs + `GlobalBasicSettings_13.xml` + Windows Registry.
+- **Do Not Rely on Rendering FastFlags (`ClientAppSettings.json`):** Roblox enforces a strict allowlist so most graphics FFlags are ignored.
+- **Never Set `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`:** CPU cap Job Objects must never terminate Roblox if RoMulti closes or crashes.
+- **Never Send `WM_CLOSE` to Roblox:** `WM_CLOSE` triggers Roblox Systray relaunch (`[FLog::Systray]`) which signals `ROBLOX_singletonEvent` and closes all other Roblox instances! Always verify `ProcessName == "RobloxPlayerBeta"` then call `Process.Kill()`.
+- **Never Call `SetParent` on a Roblox Window:** Breaks the Direct3D11 swapchain and Shift-Lock; docking must use `SetWindowPos`.
+- **Never Kill User Processes During Build/Test:** Never kill user's running `RobloxPlayerBeta.exe` or `RoMulti.exe`. If `RoMulti.exe` is locked during build, output to `build\RoMulti.exe` or temporarily rename to `*.bak`.
 
-## Audit v1.4.0 — 2026-12-12
+## v1.4.0 Audit — 2026-12-12
 
-Temuan direproduksi pada `c4ace54`. Kandidat v1.4.1 memuat perbaikan dengan regresi lokal lulus. Validasi Windows dan Roblox dengan dua klien aktif masih dijadwalkan oleh pemilik.
+Findings reproduced on `c4ace54`. Candidate v1.4.1 included fixes with local regression passing. Live Windows + two-client Roblox validation remained owner-scheduled.
 
-| Prioritas | Lokasi di src | Hasil dan kriteria perbaikan |
+| Priority | Location in `src/` | Finding and Fix Criteria |
 | --- | --- | --- |
-| P1 | RobloxGraphicsSettings.cs 254–282 | XML aktif hilang atau belum selesai ditulis membuat backup valid terhapus. Jika fingerprint cocok, backup terpotong bisa langsung menimpa XML aktif. Validasi kedua dokumen terpisah, simpan backup sampai pemulihan berhasil, dan coba lagi saat file stabil. |
-| P1 | AntiAfkKeeper.cs 181–207, 331–340 | Alt-Tab saat percobaan pemulihan kedua masih diikuti aktivasi jendela lama. Satu gerakan mouse saat tombol ditahan tetap menghasilkan dua pulse untuk dua target. Cek kepemilikan fokus sebelum setiap percobaan, bedakan input fisik dari input aplikasi, lepaskan tombol dan hentikan antrean saat pengguna mengambil alih. |
-| P2 | MainWindow.cs 1270–1275, 2286–2294 | Bookmark Main dengan Main aktif dan Auto AFK menyala menjadi AFK Saver. Bookmark AFK yang hanya membuka browser memberi role itu ke klien lain dalam 25 detik. Simpan tujuan Main maupun AFK dan cocokkan dengan proses peluncuran yang terverifikasi. |
-| P2 | RobloxLogWatcher.cs 99–106, 262–278, 301–310 | Log lama dari 15 detik sebelum proses dimulai tetap terpilih setelah log yang lebih cocok muncul. Satu baris lebih dari 512 KiB menghentikan kemajuan offset selama empat polling uji. Evaluasi ulang kecocokan awal dan lewati baris terlalu panjang sampai newline. |
-| P2 | MainWindow.cs 3374–3387 | Klien AFK Saver berstatus DC masih lolos seleksi pulse. Lewati klien yang terkonfirmasi putus hingga terdeteksi rejoin. |
-| P2 | MainWindow.cs 2056, 2088 dan AfkOptimizer.cs 1084 | Performance Mode mengisolasi Main berdasarkan keberadaan AFK meski cap mati. Pada simulasi 16 thread, Main mendapat 14 dan AFK tetap mendapat 16. Kaitkan isolasi dengan keberhasilan pembatasan affinity AFK. |
-| P2 | AfkOptimizer.cs 175–181 | Tinjauan kode menunjukkan data pemulihan power plan dibuang meski Windows gagal mengembalikan plan. Pertahankan data dan guard hingga pemulihan berhasil atau pengguna memilih plan lain. Belum diuji pada OS. |
+| P1 | `RobloxGraphicsSettings.cs` 254–282 | Missing or partially written active XML caused valid backup deletion; matching fingerprints could overwrite active XML with truncated backups. Validate both documents separately, retain backup until recovery succeeds, and retry once stable. |
+| P1 | `AntiAfkKeeper.cs` 181–207, 331–340 | Alt-Tab during the second recovery attempt still activated the old window; mouse movement while a button was held still fired two pulses for two targets. Check focus ownership before each attempt, distinguish physical from synthetic input, release keys and abort queue on user takeover. |
+| P2 | `MainWindow.cs` 1270–1275, 2286–2294 | Main bookmark with active Main and Auto AFK enabled became AFK Saver; browser-opened AFK bookmark assigned that role to another client within 25s. Store both Main and AFK launch intents and match against verified launched processes. |
+| P2 | `RobloxLogWatcher.cs` 99–106, 262–278, 301–310 | Old logs from 15s before process start remained selected after a better-matching log appeared; a single line > 512 KiB stalled offset progress across four poll ticks. Re-evaluate initial match and skip oversized lines to newline. |
+| P2 | `MainWindow.cs` 3374–3387 | Disconnected (`DC`) AFK Saver clients still passed pulse selection. Skip confirmed disconnected clients until rejoin is detected. |
+| P2 | `MainWindow.cs` 2056, 2088 & `AfkOptimizer.cs` 1084 | Performance Mode isolated Main based on AFK presence even when CPU cap was disabled. Tie Main core isolation to successful AFK affinity restriction. |
+| P2 | `AfkOptimizer.cs` 175–181 | Code review showed power plan restore data was discarded even when Windows failed to restore the plan. Retain restore data and guard until recovery succeeds or the user selects another plan. |
 
-## 3. Bug Historis yang Sudah Diperbaiki (Jangan Sampai Regresi)
-1. **Channel/Version Mismatch Launch Loop:** `RobloxPlayerBeta.exe` di folder `version-*` test channel (`ztest*`) bisa punya timestamp lebih baru dari production, memicu `RobloxPlayerInstaller.exe -force` yang mematikan instance pertama. Solusi: `FindLatestRobloxPlayerExe()` cek proses berjalan → registry `roblox-player` → disk fallback.
-2. **Young Process Caching di Auto-Unlock:** Roblox membuat `ROBLOX_singletonEvent` ~0,5–2 detik setelah proses start. Jangan cache proses `< 20 detik` atau tanpa window sebagai `Unlocked`.
-3. **`--cpu-cap-guard` Protocol `"ERR"` vs Pipe Crash:** Balasan `"ERR"` yang bersih dari guard **TIDAK BOLEH** memanggil `CloseCpuGuard()`, karena menutup stdin guard akan mencabut CPU cap, affinity, boost, dan power plan semua akun lain! Selalu `Console.Out.Flush()` setelah setiap `WriteLine("ERR")` di guard.
-4. **EcoQoS Unsupported di OS/VM Lama:** `SetProcessInformation(ProcessPowerThrottling)` bisa mengembalikan Win32 error `87` (`ERROR_INVALID_PARAMETER`) atau `50` (`ERROR_NOT_SUPPORTED`). Perlakukan sebagai gracefully unsupported agar tidak memicu retry loop 45 detik tanpa henti.
-5. **Tray Actions Membaca `_instances` Basi:** Saat window tersembunyi di Tray (`!IsDashboardVisible`), `_instances` tidak di-update — aksi Tray (`UnlockAllAsync`, `TileAllWindows`, `OptimizeRamNowAsync`, `LaunchNewRoblox`) wajib membaca `_latestScan`.
+## 3. Historical Bugs Fixed (Prevent Regressions)
+1. **Channel/Version Mismatch Launch Loop:** `RobloxPlayerBeta.exe` inside test channel `version-*` folders (`ztest*`) can have a newer timestamp than production, triggering `RobloxPlayerInstaller.exe -force` which kills the first instance. Fix: `FindLatestRobloxPlayerExe()` checks running processes → `roblox-player` registry → disk fallback.
+2. **Young Process Caching in Auto-Unlock:** Roblox creates `ROBLOX_singletonEvent` ~0.5–2 seconds after process start. Never cache processes `< 20 seconds` old or without a window as `Unlocked`.
+3. **`--cpu-cap-guard` `"ERR"` Protocol vs Pipe Crash:** A clean `"ERR"` response from the guard **MUST NOT** call `CloseCpuGuard()`, because closing the guard's stdin lifts CPU caps, affinity, boosts, and power plans for all other accounts! Always `Console.Out.Flush()` after every `WriteLine("ERR")` in the guard.
+4. **EcoQoS Unsupported on Older OS/VMs:** `SetProcessInformation(ProcessPowerThrottling)` can return Win32 error `87` (`ERROR_INVALID_PARAMETER`) or `50` (`ERROR_NOT_SUPPORTED`). Treat as gracefully unsupported to avoid infinite 45-second retry loops.
+5. **Tray Actions Reading Stale `_instances`:** When hidden to Tray (`!IsDashboardVisible`), `_instances` is not updated — Tray actions (`UnlockAllAsync`, `TileAllWindows`, `OptimizeRamNowAsync`, `LaunchNewRoblox`) must read `_latestScan`.
 6. **WPF Dark Mode `ComboBox` & `ScrollBar`:**
-   - Default `ComboBox` Aero2 berwarna putih/terang sementara `Foreground` Dark Mode putih → teks hilang! Selalu pertahankan custom `ComboBox` & `ComboBoxItem` style di `MainWindow.Theme.cs`.
-   - `XamlReader.Parse` untuk template `ScrollBar` / `ComboBox` wajib menyertakan `xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'`.
-7. **DWM Thumbnail Overlap:** `DwmRegisterThumbnail` menggambar di atas piksel WPF. Jangan menaruh tombol/overlay WPF di atas area live video thumbnail.
-8. **`Install.ps1` + Elevated RoMulti:** `Get-Process -Name RoMulti` dari user biasa menghasilkan `$_.Path == $null` untuk proses elevated. Cek `$null -eq $p` dan tangkap `IOException`/`UnauthorizedAccessException` di `File.Replace`.
-9. **`SendInput` Mereset `GetLastInputInfo` (Multi-Scout & Anti-AFK Starvation):** `SendInput` sintetis saat Auto-Peek mereset jam idle Windows ke `0ms` sehingga Scout #2 langsung gagal cek idle 15 detik dan Anti-AFK tidak pernah mencapai idle 2 menit. Solusi: `AntiAfkKeeper.BorrowWindowFocus` melestarikan jam idle pra-borrow via `SyntheticIdleLock` (`GetSystemIdleMs()`), dan `CloverExtension` mengecek `IsUserPhysicallyActive(15000)` sekali per batch Auto-Peek.
-10. **Zero-SDK `csc.exe` + WinMD `AsTask<T>` Mismatch (Add-On WinRT):** `System.Runtime.WindowsRuntime.dll` terikat ke identitas `Windows.winmd` SDK sehingga memanggil `WindowsRuntimeSystemExtensions.AsTask<T>` terhadap `C:\Windows\System32\WinMetadata\Windows.Foundation.winmd` gagal compile (`CS1503`). Selalu pakai bridge manual `TaskCompletionSource<T>` (`AwaitOp<T>`) pada add-on WinRT.
-11. **DPI Scaling pada `SendInput` Absolute Mouse:** Jangan gunakan `SystemParameters.VirtualScreen*` (WPF DIP) untuk `SendInput(MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)` karena meleset pada layar DPI > 100%. Gunakan `GetSystemMetrics(SM_*VIRTUALSCREEN)` dalam piksel fisik, clamp ke `[0, 65535]`, dan verifikasi posisi kursor dengan `GetCursorPos` sebelum klik.
-12. **In-Process `Assembly.Load(byte[])` Tidak Bisa Unload di .NET 4.x:** Add-on yang pernah dimuat tidak dapat di-hot-reload di AppDomain yang sama; pembaruan wajib menandai `PendingRestart` dan memakai `RestartSelf("--wait-pid <pid>")`.
-13. **Lebar Top Bar `MainWindow.MinWidth = 980px`:** Ruang bersih top bar hanya `964px`. Setelah menambah tombol atau tab baru di top bar, wajib verifikasi ukuran terukur tetap `≤ 964px` (jangan sampai terpotong).
+   - Default Aero2 `ComboBox` is light/white while Dark Mode `Foreground` is white → invisible text! Always keep custom `ComboBox` & `ComboBoxItem` styles in `MainWindow.Theme.cs`.
+   - `XamlReader.Parse` for `ScrollBar` / `ComboBox` templates must include `xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'`.
+7. **DWM Thumbnail Overlap:** `DwmRegisterThumbnail` draws above WPF pixels. Never place WPF buttons or overlays over live video thumbnail areas.
+8. **`Install.ps1` + Elevated RoMulti:** `Get-Process -Name RoMulti` from a non-elevated user returns `$_.Path == $null` for elevated processes. Check `$null -eq $p` and catch `IOException`/`UnauthorizedAccessException` in `File.Replace`.
+9. **`SendInput` Resetting `GetLastInputInfo` (Multi-Scout & Anti-AFK Starvation):** Synthetic `SendInput` during Auto-Peek resets Windows idle time to `0ms`, causing Scout #2 to immediately fail the 15s idle check and preventing Anti-AFK from reaching 2 minutes. Fix: `AntiAfkKeeper.BorrowWindowFocus` preserves pre-borrow idle time via `SyntheticIdleLock` (`GetSystemIdleMs()`), and `CloverExtension` checks `IsUserPhysicallyActive(15000)` once per Auto-Peek batch.
+10. **Zero-SDK `csc.exe` + WinMD `AsTask<T>` Mismatch (WinRT Add-Ons):** `System.Runtime.WindowsRuntime.dll` binds to the SDK `Windows.winmd` identity, so calling `WindowsRuntimeSystemExtensions.AsTask<T>` against `C:\Windows\System32\WinMetadata\Windows.Foundation.winmd` fails to compile (`CS1503`). Always use a manual `TaskCompletionSource<T>` bridge (`AwaitOp<T>`) in WinRT add-ons.
+11. **DPI Scaling on `SendInput` Absolute Mouse:** Never use `SystemParameters.VirtualScreen*` (WPF DIPs) for `SendInput(MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)` as it drifts on >100% DPI displays. Use `GetSystemMetrics(SM_*VIRTUALSCREEN)` in physical pixels, clamp to `[0, 65535]`, and verify cursor position with `GetCursorPos` before clicking.
+12. **In-Process `Assembly.Load(byte[])` Cannot Unload in .NET 4.x:** Loaded add-ons cannot be hot-reloaded in the same AppDomain; updates must flag `PendingRestart` and use `RestartSelf("--wait-pid <pid>")`.
+13. **Top Bar Width `MainWindow.MinWidth = 980px`:** Net top bar width is only `964px`. After adding buttons or tabs to the top bar, always verify measured layout width stays `≤ 964px` (no clipping).
