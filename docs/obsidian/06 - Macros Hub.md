@@ -28,7 +28,7 @@ flowchart LR
 
 | Name | Target Game | Packaging Mode | Local Repo | Version |
 | :--- | :--- | :--- | :--- | :--- |
-| [[FischMacro]] | Roblox Fisch | Standalone `.exe` + RoMulti Extension `.dll` / `.zip` | `D:\Roblox\FischMacro` | `v1.0.0` |
+| [[FischMacro]] | Roblox Fisch | Standalone `.exe` + RoMulti Extension `.dll` / `.zip` | `D:\Roblox\FischMacro` (`NoOnesZ/FischMacro`) | `v1.0.1` |
 
 ## Mandatory Standards for All Macros
 1. **100% External & Anti-Cheat Safe:** **ZERO memory injection**, **ZERO DLL injection**, **ZERO D3D11/Roblox hooking**. All detection uses screen pixel capture / OCR and all actions use standard Win32 `SendInput`.
