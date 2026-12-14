@@ -7,7 +7,7 @@ tags:
   - fisch
   - wpf
 updated: 2026-12-14
-version: 1.0.1
+version: 1.0.2
 repo: https://github.com/NoOnesZ/FischMacro
 path: D:\Roblox\FischMacro
 ---
@@ -17,7 +17,7 @@ path: D:\Roblox\FischMacro
 Branch of [[06 - Macros Hub]].
 
 > [!INFO] Summary
-> Automated fishing macro for Roblox **Fisch** (Windows x64 WPF, `.NET Framework 4.8`, C# 5) running purely externally (pixel capture + 0ms Win32 `SendInput`, **zero injection**). Runs as a standalone app (`FischMacro.exe`) or installs manually as a RoMulti extension (`FischMacro-Extension-1.0.1.zip`).
+> Automated fishing macro for Roblox **Fisch** (Windows x64 WPF, `.NET Framework 4.8`, C# 5) running purely externally (pixel capture + 0ms Win32 `SendInput`, **zero injection**). Runs as a standalone app (`FischMacro.exe`) or installs directly from GitHub as a RoMulti extension (`FischMacro-Extension-1.0.2.zip`).
 
 ## Identity & Build Artifacts
 
@@ -26,12 +26,12 @@ Branch of [[06 - Macros Hub]].
 | **Extension ID** | `fisch-macro` (`apiVersion: 1`) |
 | **Entry Assembly** | `FischMacro.dll` (`FischMacro.FischExtension`) |
 | **Project Path** | `D:\Roblox\FischMacro` |
-| **GitHub Repo** | `https://github.com/NoOnesZ/FischMacro` (`v1.0.1`) |
-| **Standalone App** | `D:\Roblox\FischMacro\build\FischMacro.exe` (~340 KB) |
-| **RoMulti Extension DLL** | `D:\Roblox\FischMacro\build\FischMacro.dll` (~340 KB) |
-| **RoMulti Extension ZIP** | `D:\Roblox\FischMacro\build\FischMacro-Extension-1.0.1.zip` (~122 KB) |
+| **GitHub Repo** | `https://github.com/NoOnesZ/FischMacro` (`v1.0.2`) |
+| **Standalone App** | `D:\Roblox\FischMacro\build\FischMacro.exe` (~346 KB) |
+| **RoMulti Extension DLL** | `D:\Roblox\FischMacro\build\FischMacro.dll` (~346 KB) |
+| **RoMulti Extension ZIP** | `D:\Roblox\FischMacro\build\FischMacro-Extension-1.0.2.zip` (~124 KB) |
 | **User Local Config** | `D:\Roblox\FischMacro\build\fischmacro-config.json` (**never overwrite during testing**) |
-| **Build & Test Status** | `/warn:4 /warnaserror` **0 warnings**, `FischMacroTests` **30/30 PASS** |
+| **Build & Test Status** | `/warn:4 /warnaserror` **0 warnings**, `FischMacroTests` **32/32 PASS** |
 
 ## Source Layout (`D:\Roblox\FischMacro\src\`)
 
@@ -56,6 +56,11 @@ Branch of [[06 - Macros Hub]].
 - **Foreign Slash VFX Immunity (`ComputeRodHueEnvelope` + `IsForeignSlashVfx`):** Filters out vivid foreign-hue slash flashes (Rage/Peppermint **RED**, Piercing/Trident **DARK BLUE**, Spooky **GREEN**) before bar & target tracking, with VFX gap bridging up to `42px`.
 - **Self-Calibrating Median Contrast Box (`FindAdaptiveContrastSliderBox`):** Computes per-column vertical median RGB (naturally erasing diagonal `\` / `/` slashes) against a live darkest-35% outer track baseline so semi-transparent dimmed bars (`#4F4D47`, `#5A4638`, `#4F6B4E`) and 3-slash lilac buff halos (`Fabulous Rod`) stay locked with **0 `ArrowFallback` teleports** (verified across all 254 frames of `Fabulous Rod Ability.gif`).
 - **Hollow & Dual-Edge Bar Support:** Supports two-color hollow bars (`DualEdgeSpan`, e.g. `Astraeus Serenade`), single-color hollow bars (`HollowDualEdge`), and dimmed contrast fallback (`HollowContrast`) down to 45% brightness.
+- **Universal Global Tracking (Applies to Default UI + ALL 84+ Custom UIs):**
+  - **RGB-Segment Gradient Matching (`MatchColorGradientSegment`):** Tracks smooth multi-color gradients (`B1→B2`, `B2→B3`) for all gradient Custom UIs (`Castbound`, `Masterline Rod`, `Rainbow Cluster Rod`, `Chrysalis`, `Fabulous`, etc.) without breaking hollow dark interiors (`Astraeus Serenade`).
+  - **Edge-Clipping Compensation & Anti-Teleport Guard:** Infers unclipped center from `_estimatedBoxLength` when any rod hugs the FishArea wall and requires 2-frame confirmation for >18% 1-frame teleports.
+  - **Vertical Straightness + Slash-Split Target Recovery + Temporal Continuity:** Enforces top+bottom third verticality (rejecting middle-only distractors), recovers slash-tilted Fish Lines across adjacent columns, and biases toward `_lastKnownTargetX`.
+  - **Global Config Controls (`MacroConfig` + Advanced UI):** `GlobalOverrideFps` (lifts legacy 60 FPS cap on all Custom UIs to global `TargetFps`), `GlobalEnhancedTracking`, and `GlobalToleranceBoost` (`+0..18 RGB` active-fishing headroom across all rods).
 - **Target vs Control Bar Disambiguation:** Chromaticity competition (`targetCloseToBox`), `maxScale = 1.08` cap on TargetLine, wide-run rejection (`rejectRunWiderThan = 26`), and empty-screen guard clearing ghost TargetLines after catch.
 
 ### 2. Kinetic-Energy-Budgeted PD Physics & Perfect-Catch Edge Shield
@@ -86,5 +91,5 @@ powershell -ExecutionPolicy Bypass -File 'D:\Roblox\FischMacro\build.ps1'
 Generated outputs:
 - `D:\Roblox\FischMacro\build\FischMacro.exe`
 - `D:\Roblox\FischMacro\build\FischMacro.dll`
-- `D:\Roblox\FischMacro\build\FischMacro-Extension-1.0.1.zip`
-- Automatically runs `FischMacroTests.exe` (**30/30 PASS**).
+- `D:\Roblox\FischMacro\build\FischMacro-Extension-1.0.2.zip`
+- Automatically runs `FischMacroTests.exe` (**32/32 PASS**).
