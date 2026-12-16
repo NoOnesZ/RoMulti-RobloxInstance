@@ -7,7 +7,7 @@ namespace RoMulti
 {
     internal static class Program
     {
-        internal const string Version = "1.5.0";
+        internal const string Version = "1.6.0";
         private const string AppMutexName = "RoMulti_SingleInstance_AppGuard";
 
         internal static bool TryParseWaitPidArg(string[] args, out int pid)

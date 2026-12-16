@@ -57,9 +57,19 @@ namespace RoMulti
         private readonly Dictionary<int, SavedInstanceSession> _restoredSession = InstanceSessionStore.Load();
         private readonly Dictionary<int, DateTime> _pendingAfkLaunches = new Dictionary<int, DateTime>();
         private ToggleButton _performanceModeToggle;
+        private ToggleButton _gpuDriverBoostToggle;
+        private TextBlock _gpuDriverBoostInfoText;
+        private TextBlock _boostStatusText;
+        private TextBlock _mainFpsCapInfoText;
         private ToggleButton _disconnectAlertsToggle;
         private ToggleButton _globalHotkeysToggle;
         private string _mainLowEndPreset = ReadStringSetting("MainLowEndPreset", "Off");
+        private int _mainFpsCap = NormalizeMainFpsCap(ReadIntSetting("MainFpsCap", 0));
+        private string _cpuBoostMode = ReadStringSetting("CpuBoostMode", "Auto");
+        private string _lastLoggedCpuBoostKey;
+        private string _lastLoggedAmdBoostKey;
+        private bool _nvidiaDrsSyncedForSession;
+        private bool _pendingMainFpsCapSync;
         private string _discordWebhookUrl = ReadStringSetting("DiscordWebhookUrl", "");
         private readonly List<GameBookmark> _gameBookmarks = GameBookmarkStore.Load();
         private readonly HashSet<int> _registeredHotkeyIds = new HashSet<int>();
@@ -117,6 +127,8 @@ namespace RoMulti
         private Button _unlockAllBtn;
         private Button _antiAfkMenuBtn;
         private Popup _antiAfkPopup;
+        private Button _boostMenuBtn;
+        private Popup _boostPopup;
         private ToggleButton _antiAfkEnabledToggle;
         private ToggleButton _antiAfkMainToggle;
         private TextBlock _antiAfkCountdownText;
@@ -200,7 +212,7 @@ namespace RoMulti
             Icon = CreateWindowIconSource();
             Width = 1280;
             Height = 820;
-            MinWidth = 980;
+            MinWidth = 1040;
             MinHeight = 660;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = BgCanvas;
@@ -237,6 +249,7 @@ namespace RoMulti
             BuildUi();
             InitTrayIcon();
             UpdateAntiAfkVisuals();
+            UpdateBoostVisuals();
 
             Log("INFO", "RoMulti started (" + (RobloxHandleEngine.IsRunningAsAdmin() ? "Administrator" : "Standard User") + ").");
 
@@ -288,6 +301,7 @@ namespace RoMulti
             if (_closed) return;
             if (error != null) Log("WARN", error);
             InitializeExtensionsHost();
+            AwaitUi(RefreshGpuCapabilityCaptionAsync());
             AwaitUi(CheckAppUpdateAsync(silent: true));
             await RefreshAsync(allowAutoActions: _autoUnlockToggle.IsChecked == true, forceHandleScan: true);
             if (_closed) return;
@@ -428,7 +442,7 @@ namespace RoMulti
                 Background = BgSurface,
                 BorderBrush = BorderSubtle,
                 BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(10, 9, 10, 9)
+                Padding = new Thickness(8, 8, 8, 8)
             };
 
             var grid = new Grid();
@@ -534,24 +548,24 @@ namespace RoMulti
 
             _unlockAllBtn = CreateButton("Unlock All", BgElevated, TextPrimary, BorderSubtle, primary: true);
             _unlockAllBtn.FontSize = 11.5;
-            _unlockAllBtn.Padding = new Thickness(7, 4, 7, 4);
-            _unlockAllBtn.Margin = new Thickness(0, 0, 4, 0);
+            _unlockAllBtn.Padding = new Thickness(6, 4, 6, 4);
+            _unlockAllBtn.Margin = new Thickness(0, 0, 3, 0);
             _unlockAllBtn.ToolTip = "Release Roblox singleton lock so you can launch another account";
             _unlockAllBtn.Click += (s, e) => AwaitUi(UnlockAllAsync());
             right.Children.Add(_unlockAllBtn);
 
             var launchBtn = CreateButton("+ Launch", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue, primary: true);
             launchBtn.FontSize = 11.5;
-            launchBtn.Padding = new Thickness(8, 4, 8, 4);
-            launchBtn.Margin = new Thickness(0, 0, 4, 0);
+            launchBtn.Padding = new Thickness(7, 4, 7, 4);
+            launchBtn.Margin = new Thickness(0, 0, 3, 0);
             launchBtn.ToolTip = "Launch a new Roblox instance";
             launchBtn.Click += (s, e) => AwaitUi(LaunchNewRobloxAsync(forceLowSpec: false));
             right.Children.Add(launchBtn);
 
             var gamesBtn = CreateButton("Games ▾", BgElevated, TextPrimary, BorderSubtle);
             gamesBtn.FontSize = 11.5;
-            gamesBtn.Padding = new Thickness(7, 4, 7, 4);
-            gamesBtn.Margin = new Thickness(0, 0, 4, 0);
+            gamesBtn.Padding = new Thickness(6, 4, 6, 4);
+            gamesBtn.Margin = new Thickness(0, 0, 3, 0);
             gamesBtn.ToolTip = "Saved Roblox games & Private Server links for 1-click launch";
             _gamesPopup = BuildGamesPopup(gamesBtn);
             gamesBtn.Click += (s, e) => { RebuildGamesBookmarkList(); TogglePopup(_gamesPopup); };
@@ -560,19 +574,29 @@ namespace RoMulti
 
             _antiAfkMenuBtn = CreateButton("Anti-AFK ▾", BgElevated, TextPrimary, BorderSubtle);
             _antiAfkMenuBtn.FontSize = 11.5;
-            _antiAfkMenuBtn.Padding = new Thickness(7, 4, 7, 4);
-            _antiAfkMenuBtn.Margin = new Thickness(0, 0, 4, 0);
+            _antiAfkMenuBtn.Padding = new Thickness(6, 4, 6, 4);
+            _antiAfkMenuBtn.Margin = new Thickness(0, 0, 3, 0);
             _antiAfkMenuBtn.ToolTip = "Configure Anti-AFK mode (Click Only or Movement Pattern) and interval";
             _antiAfkPopup = BuildAntiAfkPopup(_antiAfkMenuBtn);
             _antiAfkMenuBtn.Click += (s, e) => TogglePopup(_antiAfkPopup);
             right.Children.Add(_antiAfkMenuBtn);
             right.Children.Add(_antiAfkPopup);
 
+            _boostMenuBtn = CreateButton("Boost ▾", BgElevated, TextPrimary, BorderSubtle);
+            _boostMenuBtn.FontSize = 11.5;
+            _boostMenuBtn.Padding = new Thickness(6, 4, 6, 4);
+            _boostMenuBtn.Margin = new Thickness(0, 0, 3, 0);
+            _boostMenuBtn.ToolTip = "Performance Mode, 60–360 FPS cap, Low-End graphics preset, CPU Turbo Boost, and GPU Driver Boost";
+            _boostPopup = BuildBoostPopup(_boostMenuBtn);
+            _boostMenuBtn.Click += (s, e) => TogglePopup(_boostPopup);
+            right.Children.Add(_boostMenuBtn);
+            right.Children.Add(_boostPopup);
+
             var settingsBtn = CreateButton("Settings ▾", BgElevated, TextPrimary, BorderSubtle);
             settingsBtn.FontSize = 11.5;
-            settingsBtn.Padding = new Thickness(7, 4, 7, 4);
-            settingsBtn.Margin = new Thickness(0, 0, 4, 0);
-            settingsBtn.ToolTip = "AFK window size, Performance Mode, CPU cap, hotkeys, alerts, and window layouts";
+            settingsBtn.Padding = new Thickness(6, 4, 6, 4);
+            settingsBtn.Margin = new Thickness(0, 0, 3, 0);
+            settingsBtn.ToolTip = "AFK window size, CPU cap, hotkeys, alerts, window layouts, and app updates";
             _settingsPopup = BuildSettingsPopup(settingsBtn);
             settingsBtn.Click += (s, e) => TogglePopup(_settingsPopup);
             right.Children.Add(settingsBtn);
@@ -589,7 +613,7 @@ namespace RoMulti
 
         private void TogglePopup(Popup target)
         {
-            Popup[] popups = { _gamesPopup, _antiAfkPopup, _settingsPopup };
+            Popup[] popups = { _gamesPopup, _antiAfkPopup, _boostPopup, _settingsPopup };
             foreach (var p in popups)
             {
                 if (p != null && p != target) p.IsOpen = false;
@@ -740,6 +764,94 @@ namespace RoMulti
             return BuildPopupCard(target, stack);
         }
 
+        private Popup BuildBoostPopup(UIElement target)
+        {
+            var stack = new StackPanel { Width = 328 };
+
+            _boostStatusText = new TextBlock
+            {
+                Text = "Off",
+                FontSize = 11.5,
+                Foreground = TextSecondary,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            stack.Children.Add(MakeHeaderGrid(
+                new TextBlock
+                {
+                    Text = "Performance Boost",
+                    FontSize = 13.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = TextPrimary,
+                    VerticalAlignment = VerticalAlignment.Center
+                },
+                _boostStatusText,
+                new Thickness(2, 0, 2, 10)));
+
+            _performanceModeToggle = AddSwitchSetting(
+                stack,
+                "Performance Mode (Gaming Boost)",
+                "PerformanceMode",
+                false,
+                "Boost Main priority, disable Main EcoQoS, 1ms Windows timer, High-Perf Power Plan (or Best Perf Overlay on Modern Standby), High-Perf GPU, isolate Main cores from AFK, pause DWM preview while gaming, and smart-trim RAM under pressure.",
+                "Performance Mode enabled.",
+                "Performance Mode disabled.",
+                new Thickness(2, 0, 2, 6),
+                enabled =>
+                {
+                    if (enabled) _lastAutoTrimUtc = DateTime.MinValue;
+                    UpdateBoostVisuals();
+                    SyncGamingDwmPauseState();
+                    AwaitUi(RefreshAsync(allowAutoActions: false));
+                });
+
+            stack.Children.Add(CreateDivider(8, 8));
+            stack.Children.Add(BuildMainFpsCapPicker());
+            stack.Children.Add(BuildMainLowEndPresetPicker());
+
+            stack.Children.Add(CreateDivider(8, 8));
+            stack.Children.Add(BuildCpuBoostModePicker());
+
+            _gpuDriverBoostToggle = CreateModernSwitch(
+                "GPU Driver Boost (NVIDIA / AMD)",
+                ReadBoolSetting("GpuDriverBoost", false),
+                "NVIDIA: applies per-app RobloxPlayerBeta.exe driver profile (Prefer Max Performance, Low Latency, High-Perf Textures; takes effect on next Roblox launch). AMD: enables live Radeon Anti-Lag & Boost while Roblox runs. Zero overclocking or injection.");
+            _gpuDriverBoostToggle.Margin = new Thickness(2, 0, 2, 2);
+            _gpuDriverBoostToggle.Checked += (s, e) =>
+            {
+                SaveBoolSetting("GpuDriverBoost", true);
+                _lastLoggedAmdBoostKey = null;
+                UpdateBoostVisuals();
+                AwaitUi(ApplyGpuDriverBoostSettingAsync());
+            };
+            _gpuDriverBoostToggle.Unchecked += (s, e) =>
+            {
+                SaveBoolSetting("GpuDriverBoost", false);
+                _lastLoggedAmdBoostKey = null;
+                UpdateBoostVisuals();
+                AwaitUi(ApplyGpuDriverBoostSettingAsync());
+            };
+            stack.Children.Add(_gpuDriverBoostToggle);
+
+            _gpuDriverBoostInfoText = new TextBlock
+            {
+                Text = "Detecting GPU driver API...",
+                FontSize = 10.5,
+                Foreground = TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 0, 2, 2)
+            };
+            stack.Children.Add(_gpuDriverBoostInfoText);
+
+            var boostScroll = new ScrollViewer
+            {
+                Content = stack,
+                MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height - 100),
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            return BuildPopupCard(target, boostScroll);
+        }
+
         private Popup BuildSettingsPopup(UIElement target)
         {
             var stack = new StackPanel { Width = 310 };
@@ -784,24 +896,6 @@ namespace RoMulti
             stack.Children.Add(afkSizePicker);
 
             stack.Children.Add(CreateDivider(10, 9));
-
-            _performanceModeToggle = AddSwitchSetting(
-                stack,
-                "Performance Mode (Low-End Boost)",
-                "PerformanceMode",
-                false,
-                "Boost Main priority, disable Main EcoQoS, 1ms Windows timer, High-Perf GPU & Power Plan, isolate Main cores from AFK, pause DWM preview while gaming, and smart-trim RAM under pressure.",
-                "Performance Mode enabled.",
-                "Performance Mode disabled.",
-                new Thickness(2, 0, 2, 6),
-                enabled =>
-                {
-                    if (enabled) _lastAutoTrimUtc = DateTime.MinValue;
-                    SyncGamingDwmPauseState();
-                    AwaitUi(RefreshAsync(allowAutoActions: false));
-                });
-
-            stack.Children.Add(BuildMainLowEndPresetPicker());
 
             _afkLowSpecLaunchToggle = AddSwitchSetting(
                 stack,
@@ -1178,16 +1272,29 @@ namespace RoMulti
             if (!string.Equals(_mainLowEndPreset, "Off", StringComparison.OrdinalIgnoreCase))
             {
                 int gfx = _mainLowEndPreset == "G1_45" ? 1 : _mainLowEndPreset == "G3_60" ? 3 : 2;
-                int fps = _mainLowEndPreset == "G1_45" ? 45 : 60;
+                int fps = _mainFpsCap >= 60 ? _mainFpsCap : (_mainLowEndPreset == "G1_45" ? 45 : 60);
                 string presetNote;
                 if (RobloxGraphicsSettings.ApplyMainSmoothSettings(gfx, fps, out presetNote))
                 {
                     if (logMainPresetApplied)
-                        Log("OK", string.Format("Applied Low-End Main preset (Graphics {0}, {1} FPS, ReducedMotion).", gfx, fps));
+                        Log("OK", string.Format("Applied Main launch preset (Graphics {0}, {1} FPS, ReducedMotion).", gfx, fps));
                 }
                 else if (!string.IsNullOrEmpty(presetNote))
                 {
                     Log("WARN", presetNote);
+                }
+            }
+            else if (_mainFpsCap >= 60)
+            {
+                string fpsNote;
+                if (RobloxGraphicsSettings.ApplyMainFpsCap(_mainFpsCap, out fpsNote))
+                {
+                    if (logMainPresetApplied)
+                        Log("OK", string.Format("Applied Main FPS cap ({0} FPS).", _mainFpsCap));
+                }
+                else if (!string.IsNullOrEmpty(fpsNote))
+                {
+                    Log("WARN", fpsNote);
                 }
             }
             return false;
@@ -1284,12 +1391,163 @@ namespace RoMulti
             if (ok && !_closed) AwaitUi(RefreshAsync(allowAutoActions: false));
         }
 
+        private static int NormalizeMainFpsCap(int value)
+        {
+            int[] allowed = { 0, 60, 120, 144, 165, 240, 360 };
+            for (int i = 0; i < allowed.Length; i++)
+            {
+                if (allowed[i] == value) return value;
+            }
+            return 0;
+        }
+
+        private string GetMainFpsCapHint(int fps)
+        {
+            if (fps <= 0) return "Uses Roblox's own FramerateCap setting (no override).";
+            if (fps > 240) return "Writes FramerateCap=" + fps + " to GlobalBasicSettings_13.xml (next launch; >240 depends on Roblox client & V-Sync/driver cap).";
+            return "Writes FramerateCap=" + fps + " to GlobalBasicSettings_13.xml (takes effect on next Roblox launch).";
+        }
+
+        private UIElement BuildMainFpsCapPicker()
+        {
+            var outer = new StackPanel { Margin = new Thickness(2, 0, 2, 8) };
+            outer.Children.Add(new TextBlock
+            {
+                Text = "Main Target FPS Cap (60–360 FPS)",
+                FontSize = 11,
+                Foreground = TextSecondary,
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+
+            int[] values = { 0, 60, 120, 144, 165, 240, 360 };
+            string[] labels = { "Auto", "60", "120", "144", "165", "240", "360" };
+            string[] tips =
+            {
+                "Do not override Roblox FramerateCap",
+                "Cap Main Roblox to 60 FPS",
+                "Cap Main Roblox to 120 FPS",
+                "Cap Main Roblox to 144 FPS",
+                "Cap Main Roblox to 165 FPS",
+                "Cap Main Roblox to 240 FPS (official Roblox max)",
+                "Write 360 FPS cap to GlobalBasicSettings_13.xml (high-refresh monitors)"
+            };
+            outer.Children.Add(BuildSegmentedPicker(
+                "MainFpsCapGroup",
+                _mainFpsCap,
+                values,
+                labels,
+                tips,
+                fps =>
+                {
+                    if (_mainFpsCap == fps) return;
+                    _mainFpsCap = fps;
+                    SaveIntSetting("MainFpsCap", fps);
+                    if (_mainFpsCapInfoText != null) _mainFpsCapInfoText.Text = GetMainFpsCapHint(fps);
+                    UpdateBoostVisuals();
+                    if (fps <= 0)
+                    {
+                        _pendingMainFpsCapSync = false;
+                        Log("INFO", "Main FPS cap set to Auto (Roblox default).");
+                        AwaitUi(RefreshAsync(allowAutoActions: false));
+                    }
+                    else
+                    {
+                        AwaitUi(ApplyMainFpsCapNowAsync());
+                    }
+                },
+                minHeight: 24,
+                fontSize: 10.5,
+                itemPadding: new Thickness(2, 2, 2, 2)));
+
+            _mainFpsCapInfoText = new TextBlock
+            {
+                Text = GetMainFpsCapHint(_mainFpsCap),
+                FontSize = 10.5,
+                Foreground = TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            outer.Children.Add(_mainFpsCapInfoText);
+            return outer;
+        }
+
+        private async Task ApplyMainFpsCapNowAsync()
+        {
+            await _updateGate.WaitAsync();
+            try
+            {
+                if (_closed) return;
+                int targetFps = _mainFpsCap;
+                if (targetFps < 60)
+                {
+                    _pendingMainFpsCapSync = false;
+                    return;
+                }
+
+                string note = null;
+                bool ok = await Task.Run(() => RobloxGraphicsSettings.ApplyMainFpsCap(targetFps, out note));
+                if (_closed) return;
+                if (ok)
+                {
+                    _pendingMainFpsCapSync = false;
+                    Log("OK", string.Format("Main FPS cap set to {0} FPS in Roblox settings (takes effect on next Roblox launch).", targetFps));
+                }
+                else
+                {
+                    _pendingMainFpsCapSync = RobloxGraphicsSettings.IsTemporaryLowSpecSwapActive;
+                    if (!string.IsNullOrEmpty(note))
+                        Log("WARN", _pendingMainFpsCapSync ? (note + " Will apply automatically once AFK launch completes.") : note);
+                }
+            }
+            finally
+            {
+                _updateGate.Release();
+            }
+
+            if (!_closed)
+                await RefreshAsync(allowAutoActions: false);
+        }
+
+        private void UpdateBoostVisuals()
+        {
+            bool perfOn = _performanceModeToggle != null && _performanceModeToggle.IsChecked == true;
+            bool fpsOn = _mainFpsCap >= 60;
+            bool cpuOn = !string.Equals(_cpuBoostMode, "Auto", StringComparison.OrdinalIgnoreCase);
+            bool gpuOn = _gpuDriverBoostToggle != null && _gpuDriverBoostToggle.IsChecked == true;
+            bool presetOn = !string.Equals(_mainLowEndPreset, "Off", StringComparison.OrdinalIgnoreCase);
+            bool anyActive = perfOn || fpsOn || cpuOn || gpuOn || presetOn;
+
+            if (_boostStatusText != null)
+            {
+                if (!anyActive)
+                {
+                    _boostStatusText.Text = "Off";
+                    _boostStatusText.Foreground = TextSecondary;
+                }
+                else
+                {
+                    _boostStatusText.Text = fpsOn ? ("Active · " + _mainFpsCap + " FPS") : "Active";
+                    _boostStatusText.Foreground = AccentBlue;
+                }
+            }
+
+            if (_boostMenuBtn != null)
+            {
+                SetButtonStyle(
+                    _boostMenuBtn,
+                    "Boost ▾",
+                    anyActive ? AccentBlueBg : BgElevated,
+                    anyActive ? AccentBlue : TextPrimary,
+                    anyActive ? AccentBlue : BorderSubtle);
+            }
+        }
+
         private UIElement BuildMainLowEndPresetPicker()
         {
             var outer = new StackPanel { Margin = new Thickness(2, 0, 2, 8) };
             outer.Children.Add(new TextBlock
             {
-                Text = "Low-End Main launch preset (Grafik & FPS Cap)",
+                Text = "Low-End Main graphics preset",
                 FontSize = 11,
                 Foreground = TextSecondary,
                 Margin = new Thickness(0, 0, 0, 4)
@@ -1299,10 +1557,10 @@ namespace RoMulti
             string[] labels = { "Off", "G1 · 45", "G2 · 60", "G3 · 60" };
             string[] tips =
             {
-                "Do not change Main Roblox graphics on launch",
-                "Lowest graphics (Level 1) + stable 45 FPS cap + ReducedMotion (ultra-low-end PCs)",
-                "Low graphics (Level 2) + stable 60 FPS cap + ReducedMotion (recommended for low-end laptops)",
-                "Balanced low graphics (Level 3) + 60 FPS cap + ReducedMotion"
+                "Do not change Main Roblox graphics quality on launch",
+                "Graphics Level 1 + ReducedMotion (45 FPS default unless 60–360 FPS cap is selected above)",
+                "Graphics Level 2 + ReducedMotion (60 FPS default unless 60–360 FPS cap is selected above)",
+                "Graphics Level 3 + ReducedMotion (60 FPS default unless 60–360 FPS cap is selected above)"
             };
             string currentKey = keys.FirstOrDefault(k => string.Equals(k, _mainLowEndPreset, StringComparison.OrdinalIgnoreCase)) ?? "Off";
             outer.Children.Add(BuildSegmentedPicker(
@@ -1316,13 +1574,127 @@ namespace RoMulti
                     if (string.Equals(_mainLowEndPreset, key, StringComparison.OrdinalIgnoreCase)) return;
                     _mainLowEndPreset = key;
                     SaveStringSetting("MainLowEndPreset", key);
+                    UpdateBoostVisuals();
                     int idx = Array.IndexOf(keys, key);
-                    Log("INFO", "Low-End Main launch preset set to " + (idx >= 0 ? labels[idx] : key) + ".");
+                    Log("INFO", "Low-End Main graphics preset set to " + (idx >= 0 ? labels[idx] : key) + ".");
                 },
                 minHeight: 24,
                 fontSize: 11,
                 itemPadding: new Thickness(3, 2, 3, 2)));
             return outer;
+        }
+
+        private UIElement BuildCpuBoostModePicker()
+        {
+            var outer = new StackPanel { Margin = new Thickness(2, 0, 2, 8) };
+            outer.Children.Add(new TextBlock
+            {
+                Text = "CPU Turbo Boost (Windows PERFBOOSTMODE)",
+                FontSize = 11,
+                Foreground = TextSecondary,
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+
+            string[] keys = { "Auto", "Aggressive", "CoolAfk" };
+            string[] labels = { "Auto", "Aggressive", "Cool AFK" };
+            string[] tips =
+            {
+                "Keep your system's default Windows CPU boost setting (no changes)",
+                "Sets hidden Windows PERFBOOSTMODE=Aggressive while Main Roblox runs for maximum single-core boost (auto-restores on close/idle; may require Run as Admin)",
+                "Disables CPU Turbo Boost (PERFBOOSTMODE=Disabled) while Roblox runs to lower laptop heat & fan noise during long AFK sessions (auto-restores on close/idle)"
+            };
+            string currentKey = keys.FirstOrDefault(k => string.Equals(k, _cpuBoostMode, StringComparison.OrdinalIgnoreCase)) ?? "Auto";
+            outer.Children.Add(BuildSegmentedPicker(
+                "CpuBoostModeGroup",
+                currentKey,
+                keys,
+                labels,
+                tips,
+                key =>
+                {
+                    if (string.Equals(_cpuBoostMode, key, StringComparison.OrdinalIgnoreCase)) return;
+                    _cpuBoostMode = key;
+                    SaveStringSetting("CpuBoostMode", key);
+                    _lastLoggedCpuBoostKey = null;
+                    UpdateBoostVisuals();
+                    int idx = Array.IndexOf(keys, key);
+                    string label = idx >= 0 ? labels[idx] : key;
+                    Log("INFO", key == "Auto"
+                        ? "CPU Turbo Boost set to Auto (restoring Windows default)."
+                        : "CPU Turbo Boost set to " + label + " (applies while Roblox is running).");
+                    AwaitUi(RefreshAsync(allowAutoActions: false));
+                },
+                minHeight: 24,
+                fontSize: 11,
+                itemPadding: new Thickness(3, 2, 3, 2)));
+            return outer;
+        }
+
+        private async Task RefreshGpuCapabilityCaptionAsync()
+        {
+            GpuBoostCapability cap = await Task.Run(() => GpuBoostEngine.DetectCapability());
+            if (_closed || _gpuDriverBoostInfoText == null || cap == null) return;
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (!_closed && _gpuDriverBoostInfoText != null)
+                    _gpuDriverBoostInfoText.Text = cap.Summary;
+            });
+        }
+
+        private async Task ApplyGpuDriverBoostSettingAsync()
+        {
+            await _updateGate.WaitAsync();
+            try
+            {
+                if (_closed) return;
+                bool enable = _gpuDriverBoostToggle != null && _gpuDriverBoostToggle.IsChecked == true;
+                _nvidiaDrsSyncedForSession = true;
+
+                GpuBoostCapability cap = await Task.Run(() => GpuBoostEngine.DetectCapability());
+                if (_closed) return;
+
+                if (enable)
+                {
+                    await Task.Run(() =>
+                    {
+                        string exe = RobloxHandleEngine.FindLatestRobloxPlayerExe();
+                        AfkOptimizer.EnsureHighPerformanceGpuPreference(exe);
+                    });
+                    if (_closed) return;
+                }
+
+                if (cap != null && cap.HasNvidiaDrs)
+                {
+                    string nvDetail = null;
+                    bool nvNeedsAdmin = false;
+                    bool nvOk = await Task.Run(() => GpuBoostEngine.ApplyNvidiaRobloxBoost(enable, out nvDetail, out nvNeedsAdmin));
+                    if (_closed) return;
+                    if (!string.IsNullOrEmpty(nvDetail))
+                        Log(nvOk ? "OK" : "WARN", nvDetail);
+                }
+                else if (cap != null && !cap.HasAmdAdlx)
+                {
+                    Log("INFO", enable
+                        ? "GPU Driver Boost enabled (using Windows DirectX High-Perf GPU preference; no NVIDIA/AMD driver API detected)."
+                        : "GPU Driver Boost disabled.");
+                }
+
+                if (cap != null && cap.HasAmdAdlx && !enable)
+                {
+                    string amdDetail = null;
+                    bool amdOk = await Task.Run(() => AfkOptimizer.SetAmdGpuBoostActive(false, out amdDetail));
+                    if (_closed) return;
+                    if (!string.IsNullOrEmpty(amdDetail))
+                        Log(amdOk ? "INFO" : "WARN", amdDetail);
+                }
+            }
+            finally
+            {
+                _updateGate.Release();
+            }
+
+            if (!_closed)
+                await RefreshAsync(allowAutoActions: false);
         }
 
         private UIElement BuildWorkspacePages()
@@ -2236,19 +2608,125 @@ namespace RoMulti
         private async Task UpdatePerformancePrioritiesAsync(List<RobloxInstanceInfo> scanned, bool enabled)
         {
             var mainInstances = scanned.Where(x => enabled && x.Role == InstanceRole.Main && x.StartTime != DateTime.MinValue).ToList();
+            bool hasAnyMain = scanned.Any(x => x.Role == InstanceRole.Main);
+            bool hasAnyRoblox = scanned.Count > 0;
             bool hasAfk = AfkOptimizer.ShouldIsolateMain(enabled, _afkCpuCapToggle.IsChecked == true,
                 scanned, AfkOptimizer.HasAfkCoreRestriction);
 
+            bool gamingBoost = enabled && mainInstances.Count > 0;
+            string cpuMode = _cpuBoostMode ?? "Auto";
+            bool cpuBoostActive = hasAnyRoblox &&
+                (string.Equals(cpuMode, "CoolAfk", StringComparison.OrdinalIgnoreCase) ||
+                 (string.Equals(cpuMode, "Aggressive", StringComparison.OrdinalIgnoreCase) && hasAnyMain));
+            bool gpuDriverBoostOn = _gpuDriverBoostToggle != null && _gpuDriverBoostToggle.IsChecked == true;
+            bool amdBoostActive = gpuDriverBoostOn && hasAnyMain;
+            bool syncNvidiaNow = !_nvidiaDrsSyncedForSession;
+            if (syncNvidiaNow) _nvidiaDrsSyncedForSession = true;
+            bool flushPendingFps = _pendingMainFpsCapSync && _mainFpsCap >= 60 && !RobloxGraphicsSettings.IsTemporaryLowSpecSwapActive;
+            int pendingFpsTarget = _mainFpsCap;
+
+            string cpuDetail = null;
+            bool cpuOk = true;
+            bool cpuNeedsAdmin = false;
+            string nvDetail = null;
+            bool nvOk = true;
+            string amdDetail = null;
+            bool amdOk = true;
+            bool ranAmd = false;
+            string pendingFpsNote = null;
+            bool pendingFpsApplied = false;
+
             await Task.Run(() =>
             {
-                AfkOptimizer.SetGamingBoostActive(enabled && mainInstances.Count > 0);
-                if (enabled)
+                if (gamingBoost)
+                {
+                    if (!AfkOptimizer.IsPowerPlanBoostActive && AfkOptimizer.IsCpuBoostOverrideActive)
+                    {
+                        string igD; bool igA;
+                        AfkOptimizer.SetCpuBoostMode("Auto", false, out igD, out igA);
+                    }
+                    AfkOptimizer.SetGamingBoostActive(true);
+                    cpuOk = AfkOptimizer.SetCpuBoostMode(cpuMode, cpuBoostActive, out cpuDetail, out cpuNeedsAdmin);
+                }
+                else
+                {
+                    if (AfkOptimizer.IsPowerPlanBoostActive)
+                    {
+                        string igD; bool igA;
+                        AfkOptimizer.SetCpuBoostMode("Auto", false, out igD, out igA);
+                    }
+                    AfkOptimizer.SetGamingBoostActive(false);
+                    cpuOk = AfkOptimizer.SetCpuBoostMode(cpuMode, cpuBoostActive, out cpuDetail, out cpuNeedsAdmin);
+                }
+
+                if (enabled || gpuDriverBoostOn)
                 {
                     string exe = RobloxHandleEngine.FindLatestRobloxPlayerExe();
                     AfkOptimizer.EnsureHighPerformanceGpuPreference(exe);
                 }
+
+                if (flushPendingFps)
+                {
+                    pendingFpsApplied = RobloxGraphicsSettings.ApplyMainFpsCap(pendingFpsTarget, out pendingFpsNote);
+                }
+
+                if (syncNvidiaNow || amdBoostActive || GpuBoostEngine.IsAmdBoostActive)
+                {
+                    GpuBoostCapability cap = GpuBoostEngine.DetectCapability();
+                    if (syncNvidiaNow && cap.HasNvidiaDrs)
+                    {
+                        bool nvAdmin;
+                        if (gpuDriverBoostOn && !GpuBoostEngine.IsNvidiaBoostActive)
+                            nvOk = GpuBoostEngine.ApplyNvidiaRobloxBoost(true, out nvDetail, out nvAdmin);
+                        else if (!gpuDriverBoostOn && GpuBoostEngine.IsNvidiaBoostActive)
+                            nvOk = GpuBoostEngine.ApplyNvidiaRobloxBoost(false, out nvDetail, out nvAdmin);
+                    }
+                    if (cap.HasAmdAdlx && (amdBoostActive || GpuBoostEngine.IsAmdBoostActive))
+                    {
+                        ranAmd = true;
+                        amdOk = AfkOptimizer.SetAmdGpuBoostActive(amdBoostActive, out amdDetail);
+                    }
+                }
             });
             if (_closed) return;
+
+            if (flushPendingFps)
+            {
+                if (pendingFpsApplied)
+                {
+                    _pendingMainFpsCapSync = false;
+                    Log("OK", string.Format("Applied pending Main FPS cap ({0} FPS) after AFK launch completed.", pendingFpsTarget));
+                }
+                else if (!RobloxGraphicsSettings.IsTemporaryLowSpecSwapActive)
+                {
+                    _pendingMainFpsCapSync = false;
+                    if (!string.IsNullOrEmpty(pendingFpsNote)) Log("WARN", pendingFpsNote);
+                }
+            }
+
+            string cpuKey = (cpuBoostActive ? cpuMode : "Off") + "|" + (cpuOk ? "1" : "0") + "|" + (cpuDetail ?? "");
+            if (!string.IsNullOrEmpty(cpuDetail) && !string.Equals(_lastLoggedCpuBoostKey, cpuKey, StringComparison.Ordinal))
+            {
+                _lastLoggedCpuBoostKey = cpuKey;
+                Log(cpuOk ? "OK" : "WARN", cpuDetail);
+            }
+            else if (!cpuBoostActive && _lastLoggedCpuBoostKey != null)
+            {
+                _lastLoggedCpuBoostKey = null;
+            }
+
+            if (!string.IsNullOrEmpty(nvDetail))
+                Log(nvOk ? "OK" : "WARN", nvDetail);
+
+            if (ranAmd && !string.IsNullOrEmpty(amdDetail))
+            {
+                string amdKey = (amdBoostActive ? "On" : "Off") + "|" + (amdOk ? "1" : "0") + "|" + amdDetail;
+                if (!string.Equals(_lastLoggedAmdBoostKey, amdKey, StringComparison.Ordinal))
+                {
+                    _lastLoggedAmdBoostKey = amdKey;
+                    Log(amdOk ? (amdBoostActive ? "OK" : "INFO") : "WARN", amdDetail);
+                }
+            }
 
             var eligible = new HashSet<int>();
             foreach (var inst in mainInstances)
@@ -2609,15 +3087,25 @@ namespace RoMulti
                 warnings.AddRange(result.Warnings.Where(w => !w.StartsWith("No active audio session", StringComparison.OrdinalIgnoreCase)));
             if (inst.Role == InstanceRole.Main)
             {
-                bool perfActive = boost || (_performanceModeToggle != null && _performanceModeToggle.IsChecked == true);
+                string powerLabel = AfkOptimizer.PowerBoostModeLabel;
+                string cpuBoostLabel = AfkOptimizer.CpuBoostActiveLabel;
+                string gpuDriverLabel = GpuBoostEngine.ActiveBoostLabel;
+                bool perfActive = boost ||
+                    (_performanceModeToggle != null && _performanceModeToggle.IsChecked == true) ||
+                    _mainFpsCap >= 60 ||
+                    !string.IsNullOrEmpty(cpuBoostLabel) ||
+                    !string.IsNullOrEmpty(gpuDriverLabel);
                 inst.ProfileDisplay = warnings.Count > 0 ? "Check profile" : perfActive ? "Boosted" : "Main";
                 if (perfActive)
                 {
                     var parts = new List<string>();
                     if (boost) parts.Add("Above Normal + No EcoQoS");
+                    if (_mainFpsCap >= 60) parts.Add(_mainFpsCap + " FPS Cap");
                     if (AfkOptimizer.IsTimerBoostActive) parts.Add("1ms Timer");
-                    if (AfkOptimizer.IsPowerPlanBoostActive) parts.Add("High-Perf Power");
+                    if (!string.IsNullOrEmpty(powerLabel)) parts.Add(powerLabel);
+                    if (!string.IsNullOrEmpty(cpuBoostLabel)) parts.Add(cpuBoostLabel);
                     if (AfkOptimizer.IsHighPerfGpuApplied) parts.Add("High-Perf GPU");
+                    if (!string.IsNullOrEmpty(gpuDriverLabel)) parts.Add(gpuDriverLabel);
                     if (st != null && st.IsolatedMain) parts.Add("Isolated Cores");
                     if (_dwmPausedForGaming) parts.Add("DWM Paused");
                     inst.ProfileDetail = parts.Count > 0 ? string.Join(" · ", parts) : "Performance Mode active";
@@ -2643,6 +3131,11 @@ namespace RoMulti
                 inst.ProfileDisplay = warnings.Count > 0 ? "Check profile"
                     : result == null || !inst.IsAudioMuted ? "Pending" : "Applied";
                 inst.ProfileDetail = string.Join(" · ", cap, affinity, audio, windowStatus);
+                if (string.Equals(_cpuBoostMode, "CoolAfk", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrEmpty(AfkOptimizer.CpuBoostActiveLabel))
+                {
+                    inst.ProfileDetail += " · " + AfkOptimizer.CpuBoostActiveLabel;
+                }
             }
 
             if (inst.IsDisconnected)
@@ -3865,6 +4358,9 @@ namespace RoMulti
             if (restoreError != null) Log("WARN", restoreError);
             foreach (int pid in _instanceStates.Where(kv => kv.Value.BoostedStartTime.HasValue || kv.Value.IsolatedMain).Select(kv => kv.Key).ToList())
                 RestorePerformancePriority(pid);
+            string closeCpuDetail;
+            bool closeCpuAdmin;
+            AfkOptimizer.SetCpuBoostMode("Auto", false, out closeCpuDetail, out closeCpuAdmin);
             AfkOptimizer.SetGamingBoostActive(false);
             SuspendWindowsOverview();
             if (_antiAfkTimer != null) _antiAfkTimer.Stop();
