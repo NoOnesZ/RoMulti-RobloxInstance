@@ -60,7 +60,7 @@ namespace RoMulti
         private static void TestContractDefaults()
         {
             Assert(ExtensionApi.CurrentApiVersion == 1, "Expected CurrentApiVersion == 1");
-            Assert(Program.Version == "1.5.0", "Expected Program.Version == 1.5.0, got " + Program.Version);
+            Assert(Program.Version == "1.6.0", "Expected Program.Version == 1.6.0, got " + Program.Version);
 
             int pid;
             Assert(Program.TryParseWaitPidArg(new[] { "--wait-pid", "12345" }, out pid) && pid == 12345,

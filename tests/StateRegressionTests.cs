@@ -92,6 +92,36 @@ namespace RoMulti
                 0).GetAwaiter().GetResult();
             Check(quarantineErr != null && retriesRun == 0,
                 "ScheduleRestoreAfterLaunch preserves quarantine error instead of overwriting with null");
+
+            string fps360 = RobloxGraphicsSettings.ApplyFpsCapXml(original, 360);
+            Check(fps360.Contains("<int name=\"FramerateCap\">360</int>") &&
+                fps360.Contains("<int name=\"GraphicsQualityLevel\">7</int>") &&
+                !fps360.Contains("ReducedMotion"),
+                "ApplyFpsCapXml writes 360 FPS cap without altering existing graphics quality");
+
+            string fpsClampedHigh = RobloxGraphicsSettings.ApplyFpsCapXml(original, 999);
+            Check(fpsClampedHigh.Contains("<int name=\"FramerateCap\">360</int>"),
+                "ApplyFpsCapXml clamps values above 360 to 360");
+
+            string fpsClampedLow = RobloxGraphicsSettings.ApplyFpsCapXml(original, 10);
+            Check(fpsClampedLow.Contains("<int name=\"FramerateCap\">30</int>"),
+                "ApplyFpsCapXml clamps values below 30 to 30");
+
+            string smooth360 = RobloxGraphicsSettings.ApplySmoothMainPresetXml(original, 2, 360);
+            Check(smooth360.Contains("<int name=\"FramerateCap\">360</int>") &&
+                smooth360.Contains("<int name=\"GraphicsQualityLevel\">2</int>"),
+                "ApplySmoothMainPresetXml supports custom 360 FPS cap alongside low graphics preset");
+
+            // Roundtrip backup recovery with 360 FPS cap header must succeed (not quarantine).
+            string preset360 = RobloxGraphicsSettings.ApplyLowSpecPresetXml(original, 360);
+            string header360;
+            using (var sha = SHA256.Create())
+                header360 = "360:" + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(preset360))).Replace("-", "") + "\n";
+            File.WriteAllText(path, preset360);
+            File.WriteAllText(backup, header360 + original);
+            RobloxGraphicsSettings.RestorePendingFiles(path, backup);
+            Check(File.ReadAllText(path) == original && !File.Exists(backup),
+                "RestorePendingFiles accepts and restores a 360 FPS recovery backup header");
         }
 
         private static void CheckLogs(string root)
@@ -211,7 +241,138 @@ namespace RoMulti
                 target => { throw new InvalidOperationException("Overrode the new power plan"); }),
                 "Power-plan restoration leaves the user's new selection in place");
 
+            CheckPowerOverlayAndCpuBoost();
+            CheckGpuBoostEngine();
             CheckRamTrimTargetSelection();
+        }
+
+        private static void CheckPowerOverlayAndCpuBoost()
+        {
+            Guid bestPerf = AfkOptimizer.BestPerformanceOverlayScheme;
+            Guid balanced = Guid.Empty; // Windows Balanced overlay returns Guid.Empty!
+            Guid custom = Guid.NewGuid();
+
+            Check(!AfkOptimizer.RestoreOwnedPowerOverlay(bestPerf, balanced, target => false),
+                "Failed power-overlay restoration reports pending recovery");
+            Check(AfkOptimizer.RestoreOwnedPowerOverlay(bestPerf, balanced, target => target == balanced),
+                "Power-overlay restoration restores Guid.Empty Balanced overlay cleanly");
+            Check(AfkOptimizer.RestoreOwnedPowerOverlay(custom, balanced,
+                target => { throw new InvalidOperationException("Overrode user overlay"); }),
+                "Power-overlay restoration leaves the user's new overlay selection in place");
+
+            uint val;
+            string label;
+            Check(!AfkOptimizer.TryMapCpuBoostMode("Auto", out val, out label),
+                "CPU boost mode Auto does not override PERFBOOSTMODE");
+            Check(!AfkOptimizer.TryMapCpuBoostMode("InvalidMode", out val, out label),
+                "Unknown CPU boost mode safely falls back to no override");
+            Check(AfkOptimizer.TryMapCpuBoostMode("Aggressive", out val, out label) && val == 2u && !string.IsNullOrEmpty(label),
+                "CPU boost mode Aggressive maps to PERFBOOSTMODE=2");
+            Check(AfkOptimizer.TryMapCpuBoostMode("CoolAfk", out val, out label) && val == 0u && !string.IsNullOrEmpty(label),
+                "CPU boost mode CoolAfk maps to PERFBOOSTMODE=0 (Disabled)");
+
+            Check(AfkOptimizer.RestoreOwnedCpuBoost(2u, 2u, 1u, target => target == 1u),
+                "CPU boost restoration restores original AC value when our applied value is still active");
+            Check(!AfkOptimizer.RestoreOwnedCpuBoost(2u, 2u, 1u, target => false),
+                "Failed CPU boost restoration reports pending recovery");
+            Check(AfkOptimizer.RestoreOwnedCpuBoost(4u, 2u, 1u,
+                target => { throw new InvalidOperationException("Overrode manual PERFBOOSTMODE"); }),
+                "CPU boost restoration respects manual user PERFBOOSTMODE changes");
+
+            Guid testScheme = Guid.NewGuid();
+            string guardCmd = string.Format("B|{0}|1|0|2", testScheme.ToString("D"));
+            Guid parsedScheme;
+            uint parsedAc, parsedDc, parsedApplied;
+            Check(AfkOptimizer.TryParseCpuBoostGuardCommand(guardCmd, out parsedScheme, out parsedAc, out parsedDc, out parsedApplied) &&
+                parsedScheme == testScheme && parsedAc == 1u && parsedDc == 0u && parsedApplied == 2u,
+                "CPU boost guard command roundtrips scheme, orig AC/DC, and applied value");
+            Check(!AfkOptimizer.TryParseCpuBoostGuardCommand("B|" + Guid.Empty.ToString("D") + "|1|0|2", out parsedScheme, out parsedAc, out parsedDc, out parsedApplied),
+                "CPU boost guard rejects Guid.Empty power scheme");
+            Check(!AfkOptimizer.TryParseCpuBoostGuardCommand("B|bad-guid|1|0|2", out parsedScheme, out parsedAc, out parsedDc, out parsedApplied),
+                "CPU boost guard rejects malformed scheme GUID");
+
+            // Read-only live probe of Windows active power scheme & PERFBOOSTMODE AC index (never writes).
+            IntPtr activePtr;
+            uint activeRet = NativeMethods.PowerGetActiveScheme(IntPtr.Zero, out activePtr);
+            Check(activeRet == 0 && activePtr != IntPtr.Zero, "PowerGetActiveScheme succeeds on host");
+            try
+            {
+                Guid activeScheme = (Guid)System.Runtime.InteropServices.Marshal.PtrToStructure(activePtr, typeof(Guid));
+                Guid sub = AfkOptimizer.ProcessorSettingsSubgroup;
+                Guid setting = AfkOptimizer.ProcessorPerfBoostMode;
+                uint acVal;
+                uint readRet = NativeMethods.PowerReadACValueIndex(IntPtr.Zero, ref activeScheme, ref sub, ref setting, out acVal);
+                Check(readRet == 0 && acVal <= 6u,
+                    "Read-only PowerReadACValueIndex reads live PERFBOOSTMODE (" + acVal + ") on active scheme");
+            }
+            finally
+            {
+                if (activePtr != IntPtr.Zero) NativeMethods.LocalFree(activePtr);
+            }
+        }
+
+        private static void CheckGpuBoostEngine()
+        {
+            // Verify exact NVAPI struct sizes matching NVIDIA/nvapi + nvidiaProfileInspector ABI (x64 Pack=8, Unicode).
+            // NVDRS_SETTING: 4 (ver) + 4096 (name) + 20 (5 uint/int) + 4100 (predefined) + 4100 (current) = 12320
+            // NVDRS_PROFILE: 4 (ver) + 4096 (name) + 16 (4 uint) = 4116
+            // NVDRS_APPLICATION_V4: 8 (2 uint) + 4*4096 (4 strings) + 4 (bitvector1) + 4096 (cmdLine) = 20492
+            Check(GpuBoostEngine.GetNvDrsSettingSize() == 12320,
+                "NVDRS_SETTING ABI size matches official NVAPI layout (12320 bytes)");
+            Check(GpuBoostEngine.GetNvDrsProfileSize() == 4116,
+                "NVDRS_PROFILE ABI size matches official NVAPI layout (4116 bytes)");
+            Check(GpuBoostEngine.GetNvDrsApplicationV4Size() == 20492,
+                "NVDRS_APPLICATION_V4 ABI size matches official NVAPI layout (20492 bytes)");
+
+            var nvSnaps = new[]
+            {
+                new GpuBoostEngine.NvidiaSettingSnapshot { SettingId = GpuBoostEngine.NvidiaPreferredPStateId, Origin = 'U', Value = 5u },
+                new GpuBoostEngine.NvidiaSettingSnapshot { SettingId = GpuBoostEngine.NvidiaPreRenderLimitId, Origin = 'P', Value = 0u },
+                new GpuBoostEngine.NvidiaSettingSnapshot { SettingId = GpuBoostEngine.NvidiaQualityEnhancementsId, Origin = 'N', Value = 0u }
+            };
+            string nvRaw = GpuBoostEngine.SerializeNvidiaSnapshot(nvSnaps);
+            var nvParsed = GpuBoostEngine.DeserializeNvidiaSnapshot(nvRaw);
+            Check(nvParsed.Count == 3 &&
+                nvParsed[0].SettingId == GpuBoostEngine.NvidiaPreferredPStateId && nvParsed[0].Origin == 'U' && nvParsed[0].Value == 5u &&
+                nvParsed[1].SettingId == GpuBoostEngine.NvidiaPreRenderLimitId && nvParsed[1].Origin == 'P' &&
+                nvParsed[2].SettingId == GpuBoostEngine.NvidiaQualityEnhancementsId && nvParsed[2].Origin == 'N',
+                "NVIDIA DRS backup snapshot serializes and deserializes losslessly");
+            Check(GpuBoostEngine.DeserializeNvidiaSnapshot("v1;BAD:U:0;ZZZZZZZZ:U:0;1057EB71:Z:1;1057EB71:U:NOHEX").Count == 0,
+                "NVIDIA DRS snapshot parser safely ignores corrupted entries");
+            Check(GpuBoostEngine.ClassifyNvidiaSettingOrigin(0, 0u, 0u) == 'U' &&
+                GpuBoostEngine.ClassifyNvidiaSettingOrigin(0, 1u, 1u) == 'P' &&
+                GpuBoostEngine.ClassifyNvidiaSettingOrigin(0, 1u, 0u) == 'N' &&
+                GpuBoostEngine.ClassifyNvidiaSettingOrigin(1, 1u, 1u) == 'N' &&
+                GpuBoostEngine.ClassifyNvidiaSettingOrigin(2, 0u, 1u) == 'N',
+                "ClassifyNvidiaSettingOrigin treats Global/Base inherited settings as absent in current profile");
+
+            var amdSnaps = new[]
+            {
+                new GpuBoostEngine.AmdGpu3DSnapshot { GpuIndex = 0, AntiLagChanged = true, OriginalAntiLag = false, BoostChanged = true, OriginalBoost = false },
+                new GpuBoostEngine.AmdGpu3DSnapshot { GpuIndex = 1, AntiLagChanged = true, OriginalAntiLag = true, BoostChanged = false, OriginalBoost = false }
+            };
+            string amdRaw = GpuBoostEngine.SerializeAmdSnapshot(amdSnaps);
+            var amdParsed = GpuBoostEngine.DeserializeAmdSnapshot(amdRaw);
+            Check(!amdRaw.Contains("|") && amdParsed.Count == 2 &&
+                amdParsed[0].GpuIndex == 0 && amdParsed[0].AntiLagChanged && !amdParsed[0].OriginalAntiLag && amdParsed[0].BoostChanged &&
+                amdParsed[1].GpuIndex == 1 && amdParsed[1].AntiLagChanged && amdParsed[1].OriginalAntiLag && !amdParsed[1].BoostChanged,
+                "AMD ADLX guard snapshot serializes without pipe delimiter and roundtrips cleanly");
+            Check(GpuBoostEngine.IsAdlxSuccess(0) && GpuBoostEngine.IsAdlxSuccess(1) && GpuBoostEngine.IsAdlxSuccess(2) &&
+                !GpuBoostEngine.IsAdlxSuccess(3) && !GpuBoostEngine.IsAdlxSuccess(-1),
+                "ADLX result helper treats OK / ALREADY_ENABLED / ALREADY_INITIALIZED as success");
+
+            GpuBoostCapability cap = GpuBoostEngine.DetectCapability();
+            Check(cap != null && !string.IsNullOrEmpty(cap.ShortTag) && !string.IsNullOrEmpty(cap.Summary),
+                "GpuBoostEngine.DetectCapability returns valid vendor summary (" + cap.ShortTag + ")");
+
+            if (cap.HasNvidiaDrs)
+            {
+                bool found;
+                string probeDetail;
+                bool probeOk = GpuBoostEngine.TryProbeNvidiaRobloxProfileReadOnly(out found, out probeDetail);
+                Check(probeOk && !string.IsNullOrEmpty(probeDetail),
+                    "Live read-only NVIDIA NVAPI DRS probe succeeded (" + probeDetail + ")");
+            }
         }
 
         private static void CheckRamTrimTargetSelection()

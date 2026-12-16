@@ -12,6 +12,11 @@ namespace RoMulti
         private static readonly object SwapLock = new object();
         private static int _activeLowSpecLaunches;
 
+        public static bool IsTemporaryLowSpecSwapActive
+        {
+            get { lock (SwapLock) { return _activeLowSpecLaunches > 0; } }
+        }
+
         public static string GetSettingsXmlPath()
         {
             return Path.Combine(
@@ -43,7 +48,7 @@ namespace RoMulti
             XmlDocument document = ParseSettings(xml);
             XmlNode properties = GetProperties(document);
             string gfx = Math.Max(1, Math.Min(10, graphicsLevel)).ToString();
-            string fps = Math.Max(30, Math.Min(240, fpsCap)).ToString();
+            string fps = Math.Max(30, Math.Min(360, fpsCap)).ToString();
             string[] values = { fps, gfx, gfx, "true" };
             for (int i = 0; i < PresetNames.Length; i++)
             {
@@ -57,6 +62,57 @@ namespace RoMulti
                 property.InnerText = values[i];
             }
             return document.OuterXml;
+        }
+
+        public static string ApplyFpsCapXml(string xml, int fpsCap)
+        {
+            if (string.IsNullOrEmpty(xml)) return xml;
+            XmlDocument document = ParseSettings(xml);
+            XmlNode properties = GetProperties(document);
+            string fps = Math.Max(30, Math.Min(360, fpsCap)).ToString();
+            XmlElement property = GetProperty(properties, "FramerateCap");
+            if (property == null)
+            {
+                property = document.CreateElement("int");
+                property.SetAttribute("name", "FramerateCap");
+                properties.AppendChild(property);
+            }
+            property.InnerText = fps;
+            return document.OuterXml;
+        }
+
+        public static bool ApplyMainFpsCap(int fpsCap, out string note)
+        {
+            note = null;
+            lock (SwapLock)
+            {
+                if (_activeLowSpecLaunches > 0)
+                {
+                    note = "Skipped Main FPS cap update while a temporary AFK low-spec launch is still active.";
+                    return false;
+                }
+                try
+                {
+                    string path = GetSettingsXmlPath();
+                    if (!File.Exists(path))
+                    {
+                        note = "Roblox graphics settings do not exist yet (launch Roblox once first).";
+                        return false;
+                    }
+
+                    RestorePendingLocked();
+                    string current = File.ReadAllText(path, Encoding.UTF8);
+                    string updated = ApplyFpsCapXml(current, fpsCap);
+                    if (!string.Equals(current, updated, StringComparison.Ordinal))
+                        WriteAtomically(path, updated);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    note = "Could not apply Main FPS cap: " + ex.Message;
+                    return false;
+                }
+            }
         }
 
         public static bool ApplyMainSmoothSettings(int graphicsLevel, int fpsCap, out string note)
@@ -164,7 +220,7 @@ namespace RoMulti
                         string preset = ApplyLowSpecPresetXml(original, fpsCap);
                         if (string.Equals(original, preset, StringComparison.Ordinal)) return false;
 
-                        WriteAtomically(GetBackupXmlPath(), Math.Max(30, Math.Min(240, fpsCap)) + ":" +
+                        WriteAtomically(GetBackupXmlPath(), Math.Max(30, Math.Min(360, fpsCap)) + ":" +
                             Fingerprint(preset) + "\n" + original);
                         WriteAtomically(path, preset);
                     }
@@ -265,7 +321,7 @@ namespace RoMulti
             int colon = header.IndexOf(':');
             if (colon >= 0)
             {
-                if (!int.TryParse(header.Substring(0, colon), out fpsCap) || fpsCap < 30 || fpsCap > 240)
+                if (!int.TryParse(header.Substring(0, colon), out fpsCap) || fpsCap < 30 || fpsCap > 360)
                 {
                     throw QuarantineRecovery(backup, new InvalidDataException("Invalid recovery FPS cap."));
                 }

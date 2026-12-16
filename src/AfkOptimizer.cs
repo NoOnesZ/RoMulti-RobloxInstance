@@ -10,7 +10,20 @@ namespace RoMulti
 {
     public static class AfkOptimizer
     {
-        private static readonly Guid HighPerformancePowerScheme = new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+        internal static readonly Guid HighPerformancePowerScheme = new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+        internal static readonly Guid BestPerformanceOverlayScheme = new Guid("ded574b5-45a0-4f42-8737-46345c09c238");
+        internal static readonly Guid ProcessorSettingsSubgroup = new Guid("54533251-82be-4824-96c1-47b60b740d00");
+        internal static readonly Guid ProcessorPerfBoostMode = new Guid("be337238-0d82-4146-a960-4f3749d470c7");
+
+        private const uint CpuBoostDisabledValue = 0u;
+        private const uint CpuBoostAggressiveValue = 2u;
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate uint PowerGetOverlayFn(out Guid overlayGuid);
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate uint PowerSetOverlayFn(ref Guid overlayGuid);
+
         private static readonly object JobLock = new object();
         private static readonly Dictionary<int, CpuJob> AfkJobsByPid = new Dictionary<int, CpuJob>();
         private static bool _releasingJobs;
@@ -18,11 +31,41 @@ namespace RoMulti
         private static bool _timerBoostActive;
         private static Guid _savedPowerScheme = Guid.Empty;
         private static bool _powerPlanUnavailable;
+        private static bool _hasSavedPowerOverlay;
+        private static Guid _savedPowerOverlay = Guid.Empty;
+        private static bool _powerOverlayUnavailable;
+        private static bool _overlayApiChecked;
+        private static PowerGetOverlayFn _powerGetEffectiveOverlay;
+        private static PowerSetOverlayFn _powerSetActiveOverlay;
+
+        private static bool _hasSavedCpuBoost;
+        private static Guid _savedCpuBoostScheme = Guid.Empty;
+        private static uint _savedCpuBoostOrigAc;
+        private static uint _savedCpuBoostOrigDc;
+        private static uint _appliedCpuBoostValue;
+        private static string _lastFailedCpuBoostMode;
+        private static volatile string _cpuBoostActiveLabel;
+        private static volatile bool _cpuBoostNeedsAdmin;
+        private static bool _amdBoostGuardRegistered;
+        private static bool _amdBoostUnavailable;
+
         private static volatile string _lastGpuPrefExePath;
         private static readonly Dictionary<int, AffinityChange> RestrictedAffinity = new Dictionary<int, AffinityChange>();
 
         public static bool IsTimerBoostActive { get { return _timerBoostActive; } }
-        public static bool IsPowerPlanBoostActive { get { return _savedPowerScheme != Guid.Empty; } }
+        public static bool IsPowerPlanBoostActive { get { return _savedPowerScheme != Guid.Empty || _hasSavedPowerOverlay; } }
+        public static string PowerBoostModeLabel
+        {
+            get
+            {
+                if (_savedPowerScheme != Guid.Empty) return "High-Perf Power";
+                if (_hasSavedPowerOverlay) return "Best Perf Overlay";
+                return null;
+            }
+        }
+        public static bool IsCpuBoostOverrideActive { get { return _hasSavedCpuBoost || !string.IsNullOrEmpty(_cpuBoostActiveLabel); } }
+        public static string CpuBoostActiveLabel { get { return _cpuBoostActiveLabel; } }
+        public static bool CpuBoostNeedsAdmin { get { return _cpuBoostNeedsAdmin; } }
         public static bool IsHighPerfGpuApplied { get { return !string.IsNullOrEmpty(_lastGpuPrefExePath); } }
 
         private sealed class AffinityChange
@@ -187,6 +230,7 @@ namespace RoMulti
                 else
                 {
                     _powerPlanUnavailable = false;
+                    _powerOverlayUnavailable = false;
                     RestorePowerPlanLocked();
                     if (_timerBoostActive)
                     {
@@ -197,44 +241,130 @@ namespace RoMulti
             }
         }
 
-        private static void TryEnableHighPerformancePowerPlanLocked()
+        private static bool EnsurePowerOverlayApiLoaded()
         {
-            if (_savedPowerScheme != Guid.Empty || _powerPlanUnavailable) return;
-            IntPtr activePtr = IntPtr.Zero;
+            if (_overlayApiChecked)
+                return _powerGetEffectiveOverlay != null && _powerSetActiveOverlay != null;
+            _overlayApiChecked = true;
             try
             {
-                if (NativeMethods.PowerGetActiveScheme(IntPtr.Zero, out activePtr) != 0 || activePtr == IntPtr.Zero)
+                IntPtr hPowr = NativeMethods.LoadLibrary("powrprof.dll");
+                if (hPowr == IntPtr.Zero) return false;
+                IntPtr getPtr = NativeMethods.GetProcAddress(hPowr, "PowerGetActualOverlayScheme");
+                if (getPtr == IntPtr.Zero)
+                    getPtr = NativeMethods.GetProcAddress(hPowr, "PowerGetEffectiveOverlayScheme");
+                IntPtr setPtr = NativeMethods.GetProcAddress(hPowr, "PowerSetActiveOverlayScheme");
+                if (getPtr == IntPtr.Zero || setPtr == IntPtr.Zero) return false;
+                _powerGetEffectiveOverlay = (PowerGetOverlayFn)Marshal.GetDelegateForFunctionPointer(getPtr, typeof(PowerGetOverlayFn));
+                _powerSetActiveOverlay = (PowerSetOverlayFn)Marshal.GetDelegateForFunctionPointer(setPtr, typeof(PowerSetOverlayFn));
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void TryEnableHighPerformancePowerPlanLocked()
+        {
+            if (_savedPowerScheme != Guid.Empty || _hasSavedPowerOverlay) return;
+
+            if (!_powerPlanUnavailable)
+            {
+                IntPtr activePtr = IntPtr.Zero;
+                try
+                {
+                    if (NativeMethods.PowerGetActiveScheme(IntPtr.Zero, out activePtr) == 0 && activePtr != IntPtr.Zero)
+                    {
+                        Guid current = (Guid)Marshal.PtrToStructure(activePtr, typeof(Guid));
+                        if (current == HighPerformancePowerScheme) return;
+
+                        string err;
+                        if (RegisterGuardChange("W|" + current.ToString("D"), out err))
+                        {
+                            Guid target = HighPerformancePowerScheme;
+                            if (NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref target) == 0)
+                            {
+                                _savedPowerScheme = current;
+                                return;
+                            }
+                            _powerPlanUnavailable = true;
+                            ForgetGuardChange("W-");
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (activePtr != IntPtr.Zero) NativeMethods.LocalFree(activePtr);
+                }
+            }
+
+            // Modern Standby / OEM laptops often omit the legacy High Performance scheme;
+            // fall back cleanly to the Windows Power Mode overlay ("Best Performance").
+            if (_powerPlanUnavailable && !_powerOverlayUnavailable)
+                TryEnableBestPerformanceOverlayLocked();
+        }
+
+        private static void TryEnableBestPerformanceOverlayLocked()
+        {
+            if (_hasSavedPowerOverlay || _powerOverlayUnavailable) return;
+            if (!EnsurePowerOverlayApiLoaded())
+            {
+                _powerOverlayUnavailable = true;
+                return;
+            }
+
+            try
+            {
+                Guid currentOverlay;
+                if (_powerGetEffectiveOverlay(out currentOverlay) != 0)
+                {
+                    _powerOverlayUnavailable = true;
                     return;
-                Guid current = (Guid)Marshal.PtrToStructure(activePtr, typeof(Guid));
-                if (current == HighPerformancePowerScheme) return;
+                }
+                if (currentOverlay == BestPerformanceOverlayScheme) return;
 
                 string err;
-                if (!RegisterGuardChange("W|" + current.ToString("D"), out err)) return;
+                if (!RegisterGuardChange("O|" + currentOverlay.ToString("D"), out err)) return;
 
-                Guid target = HighPerformancePowerScheme;
-                if (NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref target) == 0)
+                Guid target = BestPerformanceOverlayScheme;
+                if (_powerSetActiveOverlay(ref target) == 0)
                 {
-                    _savedPowerScheme = current;
+                    _savedPowerOverlay = currentOverlay;
+                    _hasSavedPowerOverlay = true;
                 }
                 else
                 {
-                    _powerPlanUnavailable = true;
-                    ForgetGuardChange("W-");
+                    _powerOverlayUnavailable = true;
+                    ForgetGuardChange("O-");
                 }
             }
-            catch { }
-            finally
+            catch
             {
-                if (activePtr != IntPtr.Zero) NativeMethods.LocalFree(activePtr);
+                _powerOverlayUnavailable = true;
             }
         }
 
         private static void RestorePowerPlanLocked()
         {
-            if (_savedPowerScheme == Guid.Empty) return;
-            if (!TryRestorePowerPlan(_savedPowerScheme)) return;
-            _savedPowerScheme = Guid.Empty;
-            ForgetGuardChange("W-");
+            if (_savedPowerScheme != Guid.Empty)
+            {
+                if (TryRestorePowerPlan(_savedPowerScheme))
+                {
+                    _savedPowerScheme = Guid.Empty;
+                    ForgetGuardChange("W-");
+                }
+            }
+            if (_hasSavedPowerOverlay)
+            {
+                if (TryRestorePowerOverlay(_savedPowerOverlay))
+                {
+                    _hasSavedPowerOverlay = false;
+                    _savedPowerOverlay = Guid.Empty;
+                    ForgetGuardChange("O-");
+                }
+            }
         }
 
         private static bool TryRestorePowerPlan(Guid saved)
@@ -255,10 +385,324 @@ namespace RoMulti
             }
         }
 
+        private static bool TryRestorePowerOverlay(Guid saved)
+        {
+            if (!EnsurePowerOverlayApiLoaded()) return false;
+            try
+            {
+                Guid current;
+                if (_powerGetEffectiveOverlay(out current) != 0) return false;
+                return RestoreOwnedPowerOverlay(current, saved, target => _powerSetActiveOverlay(ref target) == 0);
+            }
+            catch { return false; }
+        }
+
         internal static bool RestoreOwnedPowerPlan(Guid current, Guid saved, Func<Guid, bool> apply)
         {
             // Leave a power plan selected after RoMulti's boost in place.
             return current != HighPerformancePowerScheme || apply(saved);
+        }
+
+        internal static bool RestoreOwnedPowerOverlay(Guid current, Guid saved, Func<Guid, bool> apply)
+        {
+            // Leave a Windows Power Mode overlay selected after RoMulti's boost in place.
+            return current != BestPerformanceOverlayScheme || apply(saved);
+        }
+
+        // --- Hidden Windows CPU Processor Performance Boost Mode (PERFBOOSTMODE) ---
+
+        internal static bool TryMapCpuBoostMode(string mode, out uint targetValue, out string label)
+        {
+            targetValue = 0u;
+            label = null;
+            if (string.Equals(mode, "Aggressive", StringComparison.OrdinalIgnoreCase))
+            {
+                targetValue = CpuBoostAggressiveValue;
+                label = "CPU Turbo: Aggressive";
+                return true;
+            }
+            if (string.Equals(mode, "CoolAfk", StringComparison.OrdinalIgnoreCase))
+            {
+                targetValue = CpuBoostDisabledValue;
+                label = "CPU Turbo: Cool AFK";
+                return true;
+            }
+            return false;
+        }
+
+        internal static bool RestoreOwnedCpuBoost(uint currentAc, uint appliedVal, uint origAc, Func<uint, bool> writeAc)
+        {
+            // Respect manual user changes in Windows Power Options if the current value no longer matches ours.
+            return currentAc != appliedVal || writeAc(origAc);
+        }
+
+        internal static bool TryParseCpuBoostGuardCommand(
+            string command,
+            out Guid scheme,
+            out uint origAc,
+            out uint origDc,
+            out uint appliedVal)
+        {
+            scheme = Guid.Empty;
+            origAc = 0u;
+            origDc = 0u;
+            appliedVal = 0u;
+            if (string.IsNullOrEmpty(command)) return false;
+            string[] parts = command.Split('|');
+            if (parts.Length != 5 || parts[0] != "B") return false;
+            return Guid.TryParse(parts[1], out scheme) &&
+                   scheme != Guid.Empty &&
+                   uint.TryParse(parts[2], out origAc) &&
+                   uint.TryParse(parts[3], out origDc) &&
+                   uint.TryParse(parts[4], out appliedVal);
+        }
+
+        public static bool SetCpuBoostMode(string mode, bool active, out string detail, out bool needsAdmin)
+        {
+            detail = null;
+            needsAdmin = false;
+
+            lock (JobLock)
+            {
+                if (_releasingJobs && active) return false;
+
+                uint targetVal;
+                string label;
+                if (!active || !TryMapCpuBoostMode(mode, out targetVal, out label))
+                {
+                    _lastFailedCpuBoostMode = null;
+                    _cpuBoostNeedsAdmin = false;
+                    RestoreCpuBoostLocked();
+                    _cpuBoostActiveLabel = null;
+                    return true;
+                }
+
+                IntPtr activePtr = IntPtr.Zero;
+                try
+                {
+                    if (NativeMethods.PowerGetActiveScheme(IntPtr.Zero, out activePtr) != 0 || activePtr == IntPtr.Zero)
+                    {
+                        _lastFailedCpuBoostMode = mode;
+                        _cpuBoostActiveLabel = null;
+                        detail = "Could not query active Windows power scheme.";
+                        return false;
+                    }
+                    Guid scheme = (Guid)Marshal.PtrToStructure(activePtr, typeof(Guid));
+
+                    if (_hasSavedCpuBoost && _appliedCpuBoostValue == targetVal && _savedCpuBoostScheme == scheme)
+                    {
+                        _cpuBoostActiveLabel = label;
+                        return true;
+                    }
+
+                    if (string.Equals(_lastFailedCpuBoostMode, mode, StringComparison.OrdinalIgnoreCase) &&
+                        !_hasSavedCpuBoost)
+                    {
+                        needsAdmin = _cpuBoostNeedsAdmin;
+                        return false;
+                    }
+
+                    // If we previously modified another scheme or another value, restore it cleanly before applying.
+                    if (_hasSavedCpuBoost)
+                    {
+                        RestoreCpuBoostLocked();
+                        if (_hasSavedCpuBoost)
+                        {
+                            detail = "Could not restore previous CPU Turbo Boost state before switching schemes.";
+                            return false;
+                        }
+                    }
+
+                    // Clear any stale label from a previous OS-matched mode before applying the new target.
+                    _cpuBoostActiveLabel = null;
+
+                    Guid sub = ProcessorSettingsSubgroup;
+                    Guid setting = ProcessorPerfBoostMode;
+
+                    uint origAc;
+                    uint readAc = NativeMethods.PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out origAc);
+                    if (readAc != 0)
+                    {
+                        _lastFailedCpuBoostMode = mode;
+                        detail = "Processor Performance Boost Mode (PERFBOOSTMODE) is not exposed on this power scheme (error " + readAc + ").";
+                        return false;
+                    }
+
+                    uint origDc;
+                    uint readDc = NativeMethods.PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out origDc);
+                    if (readDc != 0) origDc = origAc;
+
+                    if (origAc == targetVal && origDc == targetVal)
+                    {
+                        _cpuBoostActiveLabel = label;
+                        _cpuBoostNeedsAdmin = false;
+                        _lastFailedCpuBoostMode = null;
+                        detail = label + " (already active on current Windows power plan).";
+                        return true;
+                    }
+
+                    string guardCmd = string.Format("B|{0}|{1}|{2}|{3}", scheme.ToString("D"), origAc, origDc, targetVal);
+                    string guardErr;
+                    if (!RegisterGuardChange(guardCmd, out guardErr))
+                    {
+                        detail = guardErr ?? "Could not register CPU boost crash guard.";
+                        return false;
+                    }
+
+                    uint writeAc = NativeMethods.PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, targetVal);
+                    if (writeAc != 0)
+                    {
+                        ForgetGuardChange("B-");
+                        _lastFailedCpuBoostMode = mode;
+                        _cpuBoostNeedsAdmin = (writeAc == 5);
+                        needsAdmin = _cpuBoostNeedsAdmin;
+                        detail = _cpuBoostNeedsAdmin
+                            ? "CPU Turbo Boost (PERFBOOSTMODE) requires Run as Admin."
+                            : "Could not update CPU Turbo Boost Mode (Win32 error " + writeAc + ").";
+                        return false;
+                    }
+
+                    // Best-effort DC update (desktops without battery may not need DC).
+                    if (readDc == 0 && origDc != targetVal)
+                        NativeMethods.PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, targetVal);
+
+                    // Re-apply active scheme so Windows power engine activates the updated PERFBOOSTMODE immediately.
+                    NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref scheme);
+
+                    _savedCpuBoostScheme = scheme;
+                    _savedCpuBoostOrigAc = origAc;
+                    _savedCpuBoostOrigDc = origDc;
+                    _appliedCpuBoostValue = targetVal;
+                    _hasSavedCpuBoost = true;
+                    _lastFailedCpuBoostMode = null;
+                    _cpuBoostNeedsAdmin = false;
+                    _cpuBoostActiveLabel = label;
+                    detail = label + " applied (auto-restores on close or idle).";
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    _lastFailedCpuBoostMode = mode;
+                    _cpuBoostActiveLabel = null;
+                    detail = "CPU Turbo Boost error: " + ex.Message;
+                    return false;
+                }
+                finally
+                {
+                    if (activePtr != IntPtr.Zero) NativeMethods.LocalFree(activePtr);
+                }
+            }
+        }
+
+        private static void RestoreCpuBoostLocked()
+        {
+            if (!_hasSavedCpuBoost) return;
+            if (TryRestoreCpuBoost(_savedCpuBoostScheme, _savedCpuBoostOrigAc, _savedCpuBoostOrigDc, _appliedCpuBoostValue))
+            {
+                _hasSavedCpuBoost = false;
+                _savedCpuBoostScheme = Guid.Empty;
+                _cpuBoostActiveLabel = null;
+                ForgetGuardChange("B-");
+            }
+        }
+
+        private static bool TryRestoreCpuBoost(Guid scheme, uint origAc, uint origDc, uint appliedVal)
+        {
+            if (scheme == Guid.Empty) return true;
+            try
+            {
+                Guid sub = ProcessorSettingsSubgroup;
+                Guid setting = ProcessorPerfBoostMode;
+                uint currentAc;
+                if (NativeMethods.PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out currentAc) != 0)
+                    return false;
+
+                bool acOk = RestoreOwnedCpuBoost(currentAc, appliedVal, origAc, target =>
+                    NativeMethods.PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, target) == 0);
+                if (!acOk) return false;
+
+                uint currentDc;
+                if (NativeMethods.PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out currentDc) == 0 &&
+                    currentDc == appliedVal && origDc != appliedVal)
+                {
+                    NativeMethods.PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, origDc);
+                }
+
+                // Re-apply if this scheme is currently active so the restored value takes effect immediately.
+                IntPtr activePtr = IntPtr.Zero;
+                try
+                {
+                    if (NativeMethods.PowerGetActiveScheme(IntPtr.Zero, out activePtr) == 0 && activePtr != IntPtr.Zero)
+                    {
+                        Guid active = (Guid)Marshal.PtrToStructure(activePtr, typeof(Guid));
+                        if (active == scheme)
+                            NativeMethods.PowerSetActiveScheme(IntPtr.Zero, ref scheme);
+                    }
+                }
+                finally
+                {
+                    if (activePtr != IntPtr.Zero) NativeMethods.LocalFree(activePtr);
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public static bool SetAmdGpuBoostActive(bool enable, out string detail)
+        {
+            detail = null;
+            lock (JobLock)
+            {
+                if (_releasingJobs && enable) return false;
+
+                if (enable)
+                {
+                    if (GpuBoostEngine.IsAmdBoostActive && _amdBoostGuardRegistered)
+                        return true;
+                    if (_amdBoostUnavailable)
+                        return false;
+
+                    string snap;
+                    if (!GpuBoostEngine.ApplyAmd3DBoost(true, out snap, out detail))
+                    {
+                        _amdBoostUnavailable = true;
+                        return false;
+                    }
+
+                    if (!string.IsNullOrEmpty(snap) && !_amdBoostGuardRegistered)
+                    {
+                        string guardErr;
+                        if (!RegisterGuardChange("G|" + snap, out guardErr))
+                        {
+                            string ignored;
+                            GpuBoostEngine.ApplyAmd3DBoost(false, out ignored, out ignored);
+                            detail = guardErr ?? "Could not register AMD GPU crash guard.";
+                            return false;
+                        }
+                        _amdBoostGuardRegistered = true;
+                    }
+                    return true;
+                }
+
+                _amdBoostUnavailable = false;
+                return RestoreAmdGpuBoostLocked(out detail);
+            }
+        }
+
+        private static bool RestoreAmdGpuBoostLocked(out string detail)
+        {
+            detail = null;
+            if (!GpuBoostEngine.IsAmdBoostActive && !_amdBoostGuardRegistered)
+                return true;
+
+            string ignoredSnap;
+            bool ok = GpuBoostEngine.ApplyAmd3DBoost(false, out ignoredSnap, out detail);
+            if (ok && _amdBoostGuardRegistered)
+            {
+                _amdBoostGuardRegistered = false;
+                ForgetGuardChange("G-");
+            }
+            return ok;
         }
 
         public static bool TrimWorkingSet(int pid, out double beforeMb, out double afterMb, out string error)
@@ -658,6 +1102,13 @@ namespace RoMulti
             AfkJobsByPid.Clear();
             RestrictedAffinity.Clear();
             _savedPowerScheme = Guid.Empty;
+            _hasSavedPowerOverlay = false;
+            _savedPowerOverlay = Guid.Empty;
+            _hasSavedCpuBoost = false;
+            _savedCpuBoostScheme = Guid.Empty;
+            _cpuBoostActiveLabel = null;
+            _amdBoostGuardRegistered = false;
+            GpuBoostEngine.ResetAmdTrackingAfterGuardRestore();
             return false;
         }
 
@@ -667,6 +1118,14 @@ namespace RoMulti
             var affinity = new Dictionary<int, AffinityChange>();
             var boosts = new Dictionary<int, long>();
             Guid savedPowerScheme = Guid.Empty;
+            bool hasSavedPowerOverlay = false;
+            Guid savedPowerOverlay = Guid.Empty;
+            bool hasSavedCpuBoost = false;
+            Guid savedCpuBoostScheme = Guid.Empty;
+            uint savedCpuBoostAc = 0u;
+            uint savedCpuBoostDc = 0u;
+            uint savedCpuBoostApplied = 0u;
+            string savedAmdSnapshot = null;
             // Release the rates when the controlling RoMulti process closes or loses its pipe.
             try
             {
@@ -696,6 +1155,65 @@ namespace RoMulti
                         if (Guid.TryParse(command.Substring(2), out g))
                         {
                             savedPowerScheme = g;
+                            Console.Out.WriteLine("OK " + command);
+                            Console.Out.Flush();
+                            continue;
+                        }
+                    }
+
+                    if (command == "O-")
+                    {
+                        hasSavedPowerOverlay = false;
+                        savedPowerOverlay = Guid.Empty;
+                        continue;
+                    }
+                    if (command.StartsWith("O|", StringComparison.Ordinal))
+                    {
+                        Guid g;
+                        if (Guid.TryParse(command.Substring(2), out g))
+                        {
+                            savedPowerOverlay = g;
+                            hasSavedPowerOverlay = true;
+                            Console.Out.WriteLine("OK " + command);
+                            Console.Out.Flush();
+                            continue;
+                        }
+                    }
+
+                    if (command == "B-")
+                    {
+                        hasSavedCpuBoost = false;
+                        savedCpuBoostScheme = Guid.Empty;
+                        continue;
+                    }
+                    if (command.StartsWith("B|", StringComparison.Ordinal))
+                    {
+                        Guid bScheme;
+                        uint bAc, bDc, bApplied;
+                        if (TryParseCpuBoostGuardCommand(command, out bScheme, out bAc, out bDc, out bApplied))
+                        {
+                            savedCpuBoostScheme = bScheme;
+                            savedCpuBoostAc = bAc;
+                            savedCpuBoostDc = bDc;
+                            savedCpuBoostApplied = bApplied;
+                            hasSavedCpuBoost = true;
+                            Console.Out.WriteLine("OK " + command);
+                            Console.Out.Flush();
+                            continue;
+                        }
+                    }
+
+                    if (command == "G-")
+                    {
+                        savedAmdSnapshot = null;
+                        continue;
+                    }
+                    if (command.StartsWith("G|", StringComparison.Ordinal))
+                    {
+                        string payload = command.Substring(2);
+                        if (payload.Length > 0 && payload.Length <= 256)
+                        {
+                            savedAmdSnapshot = payload;
                             Console.Out.WriteLine("OK " + command);
                             Console.Out.Flush();
                             continue;
@@ -734,6 +1252,14 @@ namespace RoMulti
                     SetJobCpuRate(job, false, 0, out ignored);
                     NativeMethods.CloseHandle(job);
                 }
+                if (hasSavedCpuBoost)
+                {
+                    for (int attempt = 0; attempt < 4; attempt++)
+                    {
+                        if (TryRestoreCpuBoost(savedCpuBoostScheme, savedCpuBoostAc, savedCpuBoostDc, savedCpuBoostApplied)) break;
+                        if (attempt < 3) System.Threading.Thread.Sleep(250);
+                    }
+                }
                 if (savedPowerScheme != Guid.Empty)
                 {
                     for (int attempt = 0; attempt < 4; attempt++)
@@ -741,6 +1267,18 @@ namespace RoMulti
                         if (TryRestorePowerPlan(savedPowerScheme)) break;
                         if (attempt < 3) System.Threading.Thread.Sleep(250);
                     }
+                }
+                if (hasSavedPowerOverlay)
+                {
+                    for (int attempt = 0; attempt < 4; attempt++)
+                    {
+                        if (TryRestorePowerOverlay(savedPowerOverlay)) break;
+                        if (attempt < 3) System.Threading.Thread.Sleep(250);
+                    }
+                }
+                if (!string.IsNullOrEmpty(savedAmdSnapshot))
+                {
+                    try { GpuBoostEngine.RestoreAmd3DBoostFromSnapshot(savedAmdSnapshot); } catch { }
                 }
             }
         }
@@ -1143,7 +1681,10 @@ namespace RoMulti
                     UpdateCoreAffinity(pid, false, false, out error);
                 }
                 RestrictedAffinity.Clear();
+                RestoreCpuBoostLocked();
                 RestorePowerPlanLocked();
+                string amdRestoreIgnored;
+                RestoreAmdGpuBoostLocked(out amdRestoreIgnored);
                 if (_timerBoostActive)
                 {
                     NativeMethods.timeEndPeriod(1);

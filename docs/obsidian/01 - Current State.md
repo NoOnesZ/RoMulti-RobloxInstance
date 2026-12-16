@@ -4,23 +4,23 @@ tags:
   - romulti
   - current-state
   - status
-updated: 2026-12-14
-version_released: 1.5.0
-version_working: 1.5.0
+updated: 2026-12-16
+version_released: 1.6.0
+version_working: 1.6.0
 ---
 
 # Current State — RoMulti
 
 Back to [[00 - RoMulti Home]].
 
-## Status Snapshot (2026-12-14)
+## Status Snapshot (2026-12-16)
 
 - **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `main`)
 - **Event Watchers Hub:** [[05 - Event Watchers Hub]] — active: `CloverEventWatcher` (`D:\Roblox\Romulti\CloverEventWatcher`, `v1.6.0` on `NoOnesZ/Clover-Retribution-Event-Watcher`)
-- **Macros Hub:** [[06 - Macros Hub]] — active: `FischMacro` (`D:\Roblox\FischMacro`, `v1.0.0`, standalone `.exe` + RoMulti Extension `.dll`/`.zip`, **27/27 unit tests PASS**)
-- **Latest GitHub Release:** **`v1.5.0`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.5.0
-- **Working Tree:** Post-`v1.5.0` audit & polish pass (concurrency/security/DPI/OCR/UX bug fixes, dead code & stale file cleanup, plus expanded regression tests; ready locally and awaiting user confirmation for a new patch release).
-- **Local Verification:** `RoMulti/test.ps1` **69/69 PASS**, `CloverEventWatcher/test.ps1` **21/21 PASS**, `/warn:4` **0 warnings**, `LayoutCheck.exe` (`MinWidth = 980px`) **PASS**, and `CloverE2E.exe` (load ZIP → render WPF `CloverView` → toggle Watcher → zero-lock Uninstall) **PASS**.
+- **Macros Hub:** [[06 - Macros Hub]] — active: `FischMacro` (`D:\Roblox\FischMacro`, `v1.0.9`, standalone `.exe` + RoMulti Extension `.dll`/`.zip`, **48/48 unit tests PASS**)
+- **Latest GitHub Release:** **`v1.6.0`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.6.0
+- **Working Tree:** Clean `v1.6.0` release: dedicated **`Boost ▾`** top-bar popover separated from `Settings ▾`, Main Target FPS Cap (`Auto / 60 / 120 / 144 / 165 / 240 / 360` FPS via `GlobalBasicSettings_13.xml` `FramerateCap`), Windows Best Performance Power Overlay fallback for Modern Standby laptops, hidden Windows `PERFBOOSTMODE` CPU Turbo Boost picker (`Auto / Aggressive / Cool AFK`), and pure C# zero-DLL `GpuBoostEngine` for NVIDIA NVAPI DRS per-app `RobloxPlayerBeta.exe` profiles & AMD ADLX live Radeon Anti-Lag + Boost (all crash-guarded via `--cpu-cap-guard` and audited for zero race/restore bugs).
+- **Local Verification:** `RoMulti/test.ps1` **99/99 PASS** (including live read-only `PowerReadACValueIndex` + live read-only `nvapi64.dll` DRS probe on RTX 3050 host), `/warn:4 /warnaserror` **0 warnings**, worst-case `MinWidth = 1040px` Top-Bar LayoutCheck **PASS** (`+17px` slack), and real `build/RoMulti.exe` (`1.6.0`) launch smoke test **PASS** (0 crash events).
 
 ## Source Files (`src/`)
 
@@ -31,7 +31,8 @@ Back to [[00 - RoMulti Home]].
 | `NativeMethods.cs` | All Win32 P/Invoke & structs (`ntdll`, `kernel32`, `psapi`, `user32`, `dwmapi`, `advapi32`, `winmm`, `powrprof`), including `RegisterHotKey` / `WM_HOTKEY`. |
 | `Models.cs` | Enums & data models (`SingletonState`, `InstanceRole`, `TileLayout` including `MainAndAfkStrip` & `AfkToSecondMonitor`, `AfkWindowSize`, `RobloxInstanceInfo` + `CpuPercent` / `PlaceId` / `IsDisconnected`, `RobloxHandleInfo`, `UnlockResult`). |
 | `RobloxHandleEngine.cs` | Roblox process/window scanning, per-instance CPU %, `PopulateHandleDetails`, singleton handle unlocking, active-channel `FindLatestRobloxPlayerExe()`, `LaunchRobloxUri()`, Smart Layouts (`Main + AFK Strip`, `AFK → 2nd Monitor`), safe `CloseOrKillProcess()`. |
-| `AfkOptimizer.cs` | EcoQoS + Idle priority + `MEMORY_PRIORITY_VERY_LOW`, Job Object 8% Hard CPU Cap, Core Affinity & Main Core Isolation, `--cpu-cap-guard` crash-safe child monitor, 1ms Timer (`timeBeginPeriod`), High-Perf Power Plan, `UserGpuPreferences` (`GpuPreference=2;`), Smart Conditional RAM Trim, Core Audio COM per-PID mute. |
+| `AfkOptimizer.cs` | EcoQoS + Idle priority + `MEMORY_PRIORITY_VERY_LOW`, Job Object 8% Hard CPU Cap, Core Affinity & Main Core Isolation, `--cpu-cap-guard` crash-safe child monitor (jobs, affinity, priority, power plan/overlay, `PERFBOOSTMODE`, AMD ADLX), 1ms Timer (`timeBeginPeriod`), High-Perf Power Plan + Modern Standby Best Perf Overlay fallback, hidden Windows `PERFBOOSTMODE` (`Auto` / `Aggressive` / `CoolAfk`), `UserGpuPreferences` (`GpuPreference=2;`), Smart Conditional RAM Trim, Core Audio COM per-PID mute. |
+| `GpuBoostEngine.cs` | Zero-injection, zero-external-DLL GPU driver boost engine: NVIDIA `nvapi64.dll` DRS per-app `RobloxPlayerBeta.exe` profile (`PREFERRED_PSTATE_PREFER_MAX`, `PRERENDERLIMIT=1`, `QUALITY_ENHANCEMENTS_HIGHPERFORMANCE`) with per-setting Registry backup/restore (`NvidiaDrsBackup`), and AMD `amdadlx64.dll` ADLX C-Vtbl interop for live Radeon Anti-Lag & Radeon Boost with crash-safe snapshot restoration. |
 | `AntiAfkKeeper.cs` | Dual-mode Anti-AFK (`ClickOnly` / `MovementPattern`), per-instance override (`Default` / `ClickOnly` / `Movement` / `Off`), 2-minute desktop idle guard, `AllowSetForegroundWindow` + `AttachThreadInput` handoff, `BorrowWindowFocus` (preserving real idle across synthetic `SendInput`), `IsUncoveredViewportPoint` safety check, skip DC clients. |
 | `PhysicalInputMonitor.cs` | Low-level keyboard/mouse hook (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`) on a dedicated message-pump thread (`GetMessage`) to detect physical input without blocking desktop/`SendInput`. |
 | `RobloxGraphicsSettings.cs` | Atomic XML DOM manipulation of `GlobalBasicSettings_13.xml`, temporary Low-Spec AFK swap + SHA-256 fingerprint + selective restore + corrupt backup quarantine (`.invalid-*`), plus Low-End Main presets (`G1·45 / G2·60 / G3·60`). |
@@ -54,7 +55,7 @@ Back to [[00 - RoMulti Home]].
 - `Theme` (`"Dark"` / `"Light"`)
 - `AutoUnlock`, `AutoAfkSaver`, `AutoTrimAfkRam`, `IncludeLegacyMutex`
 - `AfkAutoResize`, `AfkWindowSize` (`Standard` / `Small` / `Mini`), `AfkLowSpecLaunch`, `AfkCpuCapEnabled`, `AfkAutoMinimize`
-- `PerformanceMode`, `MainLowEndPreset` (`Off` / `G1_45` / `G2_60` / `G3_60`), `MainWindowRestoreMode` (`Normal` / `720p` / `Fullscreen`)
+- `PerformanceMode`, `MainFpsCap` (`0` / `60` / `120` / `144` / `165` / `240` / `360`), `MainLowEndPreset` (`Off` / `G1_45` / `G2_60` / `G3_60`), `CpuBoostMode` (`Auto` / `Aggressive` / `CoolAfk`), `GpuDriverBoost`, `NvidiaDrsBackup` (NVIDIA DRS restore snapshot), `MainWindowRestoreMode` (`Normal` / `720p` / `Fullscreen`)
 - `AntiAfkEnabled`, `AntiAfkMode` (`ClickOnly` / `MovementPattern`), `AntiAfkIntervalMin` (`5` / `8` / `12` / `15`), `AntiAfkIncludeMain`
 - `DisconnectAlertsEnabled`, `DiscordWebhookUrl`, `GlobalHotkeysEnabled`, `GameBookmarks`
 - `ActiveInstanceSession` (serialized active PIDs + start ticks + role + label + per-instance Anti-AFK override)

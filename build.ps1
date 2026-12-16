@@ -32,7 +32,7 @@ $refs = @(
     "/r:$framework\System.IO.Compression.FileSystem.dll"
 )
 
-$sources = @("AssemblyInfo", "NativeMethods", "Models", "ExtensionApi", "ExtensionInstaller", "ExtensionManager", "ExtensionHostContext", "AppUpdater", "InstanceSessionStore", "GameBookmarkStore", "RobloxGraphicsSettings", "RobloxLogWatcher", "WindowStageLayout", "AfkOptimizer", "AntiAfkKeeper", "PhysicalInputMonitor", "RobloxHandleEngine", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "MainWindow.Extensions", "Program") |
+$sources = @("AssemblyInfo", "NativeMethods", "Models", "ExtensionApi", "ExtensionInstaller", "ExtensionManager", "ExtensionHostContext", "AppUpdater", "InstanceSessionStore", "GameBookmarkStore", "RobloxGraphicsSettings", "RobloxLogWatcher", "WindowStageLayout", "GpuBoostEngine", "AfkOptimizer", "AntiAfkKeeper", "PhysicalInputMonitor", "RobloxHandleEngine", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "MainWindow.Extensions", "Program") |
     ForEach-Object { Join-Path $root "src\$_.cs" }
 
 $cscArgs = @(
