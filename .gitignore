@@ -12,3 +12,9 @@ bin/
 obj/
 .superpowers/
 docs/obsidian/.obsidian/
+
+# Local AI agent instructions
+AGENTS.md
+AGENT.md
+agents.md
+agent.md
