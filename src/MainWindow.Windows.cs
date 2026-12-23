@@ -34,9 +34,11 @@ namespace RoMulti
         private readonly Dictionary<IntPtr, DateTime> _resizeRetryAfter = new Dictionary<IntPtr, DateTime>();
         private readonly Dictionary<IntPtr, SavedWindowState> _preAfkWindowStates = new Dictionary<IntPtr, SavedWindowState>();
         private readonly HashSet<IntPtr> _autoMinimizedAfkWindows = new HashSet<IntPtr>();
+        // Every docked window with its original place. One of them is on the stage (_dockedHwnd), the others are out of sight.
         private readonly Dictionary<IntPtr, SavedWindowState> _savedWindowStates = new Dictionary<IntPtr, SavedWindowState>();
         private readonly Dictionary<IntPtr, WindowTile> _tiles = new Dictionary<IntPtr, WindowTile>();
         private List<RobloxInstanceInfo> _latestScan = new List<RobloxInstanceInfo>();
+        private List<RobloxInstanceInfo> _otherSessionScan = new List<RobloxInstanceInfo>(); // only read: logs and the background card
 
         // Sidebar controls
         private Border _windowsOverviewRoot;
@@ -47,6 +49,7 @@ namespace RoMulti
         private TextBlock _windowGridStatus;
 
         // Live Stage controls
+        private Border _stageCard;
         private Border _stageHost;
         private Border _stageStatePill;
         private TextBlock _stageStateText;
@@ -73,6 +76,8 @@ namespace RoMulti
         {
             public NativeMethods.RECT Bounds;
             public bool WasMaximized;
+            public int ProcessId;
+            public long StartTicks;
         }
 
         private sealed class WindowTile
@@ -164,7 +169,7 @@ namespace RoMulti
                 {
                     if (_closed || size != _afkWindowSize) return;
                     // Do not fight the Live Stage while the user is actively controlling this window.
-                    if (window.Handle == _dockedHwnd) continue;
+                    if (IsDocked(window.Handle)) continue;
 
                     // Capture normal pre-AFK bounds once before shrinking or minimizing so Set Main restores cleanly.
                     CapturePreAfkWindowStateIfNormal(window.Handle, inst.ProcessId);
@@ -198,7 +203,7 @@ namespace RoMulti
                             inst.ProcessId, window.Handle, size.Width, size.Height));
                     }
                     if (_closed || size != _afkWindowSize) return;
-                    if (window.Handle == _dockedHwnd) continue;
+                    if (IsDocked(window.Handle)) continue;
                     if (!IsWindowOwnedBy(window.Handle, inst.ProcessId) ||
                         NativeMethods.IsIconic(window.Handle) || NativeMethods.IsZoomed(window.Handle))
                         continue;
@@ -235,7 +240,7 @@ namespace RoMulti
             var headerLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             headerLeft.Children.Add(new TextBlock
             {
-                Text = "Open Windows",
+                Text = "Other Roblox windows",
                 FontSize = 13.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimary,
@@ -264,6 +269,10 @@ namespace RoMulti
             restoreAllBtn.FontSize = 11.5;
             restoreAllBtn.ToolTip = "Restore minimized Roblox windows behind RoMulti so all live previews stay active";
             restoreAllBtn.Click += (s, e) => RestoreAllMinimizedBehindHost();
+
+            var cardsSection = BuildCardsSection();
+            DockPanel.SetDock(cardsSection, Dock.Top);
+            sidebarRoot.Children.Add(cardsSection);
 
             var sidebarHeader = MakeHeaderGrid(headerLeft, restoreAllBtn, new Thickness(2, 0, 2, 10));
             DockPanel.SetDock(sidebarHeader, Dock.Top);
@@ -389,7 +398,7 @@ namespace RoMulti
 
             var stageReleaseBtn = CreateButton("Release", StatusAmberBg, StatusAmber, StatusAmber);
             stageReleaseBtn.Margin = new Thickness(0, 0, 6, 0);
-            stageReleaseBtn.ToolTip = "Undock and restore this Roblox window to its original desktop position (Esc)";
+            stageReleaseBtn.ToolTip = "Undock and restore this Roblox window to its original desktop position";
             stageReleaseBtn.Click += (s, e) => ReleaseDockedStage(restoreBounds: true);
             _stageActionsPanel.Children.Add(stageReleaseBtn);
 
@@ -518,24 +527,19 @@ namespace RoMulti
             Grid.SetRow(_stageHost, 1);
             stageGrid.Children.Add(_stageHost);
 
-            var stageCard = CreateSurfaceCard(stageGrid, new Thickness(12), new Thickness(0));
-            Grid.SetColumn(stageCard, 2);
-            split.Children.Add(stageCard);
+            _stageCard = CreateSurfaceCard(stageGrid, new Thickness(12), new Thickness(0));
+            Grid.SetColumn(_stageCard, 2);
+            split.Children.Add(_stageCard);
+
+            var cardPage = BuildCardPage();
+            Grid.SetColumn(cardPage, 2);
+            split.Children.Add(cardPage);
 
             _windowsOverviewRoot = new Border
             {
                 Background = Brushes.Transparent,
                 Child = split
             };
-            _windowsOverviewRoot.PreviewKeyDown += (s, e) =>
-            {
-                if (e.Key == Key.Escape && _dockedHwnd != IntPtr.Zero)
-                {
-                    e.Handled = true;
-                    ReleaseDockedStage(restoreBounds: true);
-                }
-            };
-
             _stageWatchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
             _stageWatchTimer.Tick += (s, e) => PollDockedStageState();
 
@@ -600,9 +604,6 @@ namespace RoMulti
                 UnregisterTileThumbnail(deadTile);
                 _windowListPanel.Children.Remove(deadTile.Card);
                 _tiles.Remove(closedHwnd);
-                _savedWindowStates.Remove(closedHwnd);
-                if (_dockedHwnd == closedHwnd)
-                    ReleaseDockedStage(restoreBounds: false);
             }
 
             _sidebarCountText.Text = active.Count.ToString();
@@ -720,7 +721,7 @@ namespace RoMulti
             popOutButton.Padding = new Thickness(6, 1, 6, 1);
             popOutButton.Margin = new Thickness(0, 0, 4, 0);
             popOutButton.FontSize = 11;
-            popOutButton.ToolTip = "Jump to this Roblox window on desktop without docking";
+            popOutButton.ToolTip = "Show this Roblox window on your desktop, outside RoMulti";
             popOutButton.Click += (s, e) =>
             {
                 e.Handled = true;
@@ -788,7 +789,7 @@ namespace RoMulti
                 SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "DC", StatusRedBg, StatusRed, StatusRed);
             else if (isControlling)
                 SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "LIVE", StatusGreenBg, StatusGreen, StatusGreen);
-            else if (isSelected)
+            else if (IsDocked(tile.Handle))
                 SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "DOCKED", AccentBlueBg, AccentBlue, AccentBlue);
             else if (tile.Role == InstanceRole.AfkSaver)
                 SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "AFK", TealBg, TealAccent, TealAccent);
@@ -831,22 +832,22 @@ namespace RoMulti
             }
 
             _windowGridStatus.Visibility = Visibility.Collapsed;
+            SelectCard(false);
+            ResumeStage();
 
             // Clicking the already-docked tile simply re-focuses it for immediate control.
             if (_dockedHwnd == hwnd)
             {
+                _snapBacks = 0;
                 FocusDockedStage();
                 return;
             }
 
-            IntPtr hostHwnd = new WindowInteropHelper(this).Handle;
             if (_dockedHwnd != IntPtr.Zero)
             {
-                IntPtr previous = _dockedHwnd;
-                ReleaseDockedStage(restoreBounds: true);
-                // Keep the previous window unminimized behind RoMulti so its live thumbnail keeps running!
-                if (NativeMethods.IsWindow(previous) && !NativeMethods.IsIconic(previous))
-                    RobloxHandleEngine.TuckBehindWindow(previous, hostHwnd);
+                // It stays docked, only out of sight, so its live preview and the extensions keep working.
+                UnregisterStageBackdropThumbnail();
+                MoveOutOfSight(_dockedHwnd);
             }
 
             // Capture original normal window bounds via GetWindowPlacement BEFORE restoring/docking
@@ -855,14 +856,16 @@ namespace RoMulti
             {
                 bool wasMaximized = NativeMethods.IsZoomed(hwnd);
                 NativeMethods.RECT origRect;
-                if (NativeMethods.TryGetNormalWindowRect(hwnd, out origRect))
+                if (!NativeMethods.TryGetNormalWindowRect(hwnd, out origRect))
+                    NativeMethods.GetWindowRect(hwnd, out origRect);
+                _savedWindowStates[hwnd] = new SavedWindowState
                 {
-                    _savedWindowStates[hwnd] = new SavedWindowState
-                    {
-                        Bounds = origRect,
-                        WasMaximized = wasMaximized
-                    };
-                }
+                    Bounds = origRect,
+                    WasMaximized = wasMaximized,
+                    ProcessId = tile.ProcessId,
+                    StartTicks = StartTicks(tile.ProcessId)
+                };
+                SaveDockRecords(); // before the window is moved
             }
 
             RobloxHandleEngine.RestoreIfMinimizedOrMaximized(hwnd);
@@ -1004,15 +1007,18 @@ namespace RoMulti
             if (hwnd == IntPtr.Zero || !IsWindowOwnedBy(hwnd, pid) || !NativeMethods.IsWindow(hwnd))
                 return;
 
-            if (_dockedHwnd == hwnd)
-                ReleaseDockedStage(restoreBounds: false);
+            SavedWindowState docked;
+            _savedWindowStates.TryGetValue(hwnd, out docked);
+            ReleaseDocked(hwnd, restoreBounds: false);
 
             if (NativeMethods.IsIconic(hwnd))
                 NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
 
             if (_mainRestoreMode == "Fullscreen")
             {
-                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MAXIMIZE);
+                // First back in sight, or leaving fullscreen later would put it outside every screen.
+                if (docked != null) PutBack(hwnd, new SavedWindowState { Bounds = docked.Bounds, WasMaximized = true });
+                else NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MAXIMIZE);
             }
             else
             {
@@ -1065,9 +1071,9 @@ namespace RoMulti
 
         private void JumpToWindowOnDesktop(WindowTile tile)
         {
-            if (_dockedHwnd == tile.Handle)
+            if (IsDocked(tile.Handle))
             {
-                PopOutDockedStage();
+                RestoreWindowToMainLayout(tile.Handle, tile.ProcessId, focusWindow: true);
                 return;
             }
             if (!IsWindowOwnedBy(tile.Handle, tile.ProcessId) || !RobloxHandleEngine.FocusWindow(tile.Handle))
@@ -1081,56 +1087,55 @@ namespace RoMulti
 
         private void ReleaseDockedStage(bool restoreBounds)
         {
-            if (_stageWatchTimer != null) _stageWatchTimer.Stop();
-            UnregisterStageBackdropThumbnail();
+            ReleaseDocked(_dockedHwnd, restoreBounds);
+        }
 
-            IntPtr previous = _dockedHwnd;
-            int previousPid = _dockedPid;
-            _dockedHwnd = IntPtr.Zero;
-            _dockedPid = 0;
-            _lastDockedRect = new NativeMethods.RECT();
-
-            if (restoreBounds && previous != IntPtr.Zero)
+        private void ReleaseDocked(IntPtr hwnd, bool restoreBounds)
+        {
+            SavedWindowState saved;
+            if (!_savedWindowStates.TryGetValue(hwnd, out saved)) return;
+            _savedWindowStates.Remove(hwnd);
+            if (hwnd == _dockedHwnd)
             {
-                SavedWindowState saved;
-                if (_savedWindowStates.TryGetValue(previous, out saved))
-                {
-                    _savedWindowStates.Remove(previous);
-                    if (IsWindowOwnedBy(previous, previousPid) && NativeMethods.IsWindow(previous) && !NativeMethods.IsIconic(previous))
-                    {
-                        var vScreen = System.Windows.Forms.SystemInformation.VirtualScreen;
-                        int w = Math.Max(320, saved.Bounds.Right - saved.Bounds.Left);
-                        int h = Math.Max(200, saved.Bounds.Bottom - saved.Bounds.Top);
-                        int left = saved.Bounds.Left;
-                        int top = saved.Bounds.Top;
-                        bool offScreen = left + w <= vScreen.Left + 40 || left >= vScreen.Right - 40 ||
-                                         top + h <= vScreen.Top + 40 || top >= vScreen.Bottom - 40;
-                        if (offScreen)
-                        {
-                            var wa = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
-                            w = Math.Min(w, wa.Width);
-                            h = Math.Min(h, wa.Height);
-                            left = wa.Left + Math.Max(0, (wa.Width - w) / 2);
-                            top = wa.Top + Math.Max(0, (wa.Height - h) / 2);
-                        }
-
-                        uint flags = NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE;
-                        if (!saved.WasMaximized) flags |= NativeMethods.SWP_ASYNCWINDOWPOS;
-                        NativeMethods.SetWindowPos(previous, IntPtr.Zero, left, top, w, h, flags);
-                        if (saved.WasMaximized)
-                            NativeMethods.ShowWindow(previous, NativeMethods.SW_MAXIMIZE);
-                    }
-                }
-            }
-            else if (previous != IntPtr.Zero)
-            {
-                _savedWindowStates.Remove(previous);
+                _stageWatchTimer.Stop();
+                UnregisterStageBackdropThumbnail();
+                _dockedHwnd = IntPtr.Zero;
+                _dockedPid = 0;
+                _lastDockedRect = new NativeMethods.RECT();
+                if (_stageHintText != null) _stageHintText.Visibility = Visibility.Collapsed;
             }
 
-            if (_stageHintText != null) _stageHintText.Visibility = Visibility.Collapsed;
+            if (restoreBounds && IsWindowOwnedBy(hwnd, saved.ProcessId)) PutBack(hwnd, saved);
+            SaveDockRecords(); // after the window is back in sight
             SyncGamingDwmPauseState();
             UpdateStageToolbarState();
             RefreshAllTileVisualStates();
+        }
+
+        private static void PutBack(IntPtr hwnd, SavedWindowState saved)
+        {
+            if (NativeMethods.IsIconic(hwnd)) NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
+            var vScreen = System.Windows.Forms.SystemInformation.VirtualScreen;
+            int w = Math.Max(320, saved.Bounds.Right - saved.Bounds.Left);
+            int h = Math.Max(200, saved.Bounds.Bottom - saved.Bounds.Top);
+            int left = saved.Bounds.Left;
+            int top = saved.Bounds.Top;
+            bool offScreen = left + w <= vScreen.Left + 40 || left >= vScreen.Right - 40 ||
+                             top + h <= vScreen.Top + 40 || top >= vScreen.Bottom - 40;
+            if (offScreen)
+            {
+                var wa = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                w = Math.Min(w, wa.Width);
+                h = Math.Min(h, wa.Height);
+                left = wa.Left + Math.Max(0, (wa.Width - w) / 2);
+                top = wa.Top + Math.Max(0, (wa.Height - h) / 2);
+            }
+
+            uint flags = NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE;
+            if (!saved.WasMaximized) flags |= NativeMethods.SWP_ASYNCWINDOWPOS;
+            NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, left, top, w, h, flags);
+            if (saved.WasMaximized)
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MAXIMIZE);
         }
 
         private void MarkAfkWindowsManuallyArranged(IEnumerable<RobloxInstanceInfo> instances)
@@ -1177,7 +1182,7 @@ namespace RoMulti
 
         private void SyncDockedWindowToStage(bool activate, bool asyncMove)
         {
-            if (_dockedHwnd == IntPtr.Zero || !IsWindowsTabActive || _stageHost == null ||
+            if (_dockedHwnd == IntPtr.Zero || _stageAway || !IsStageShown || _stageHost == null ||
                 !_stageHost.IsVisible || _stageHost.ActualWidth < 80 || _stageHost.ActualHeight < 80)
                 return;
 
@@ -1233,35 +1238,32 @@ namespace RoMulti
             }
         }
 
+        // Dragged, maximized or minimized by hand: it goes back to its place. Only Pop Out and Release let it go.
         private void PollDockedStageState()
         {
-            if (_dockedHwnd == IntPtr.Zero || !IsWindowsTabActive) return;
+            if (_dockedHwnd == IntPtr.Zero || _stageAway || !IsStageShown) return;
 
-            if (!IsWindowOwnedBy(_dockedHwnd, _dockedPid) || !NativeMethods.IsWindow(_dockedHwnd))
+            if (!NativeMethods.IsWindow(_dockedHwnd) || !IsWindowOwnedBy(_dockedHwnd, _dockedPid))
             {
-                ReleaseDockedStage(restoreBounds: false);
+                // The next scan looks for a new window of the same Roblox.
+                AwaitUi(RefreshAsync(allowAutoActions: false));
                 return;
             }
 
-            if (NativeMethods.IsIconic(_dockedHwnd))
+            bool dragging = (NativeMethods.GetAsyncKeyState(VkLeftButton) & 0x8000) != 0;
+            if (!dragging && !IsFocusBorrowed && (DateTime.UtcNow - _lastStageSyncUtc).TotalMilliseconds > 450)
             {
-                ReleaseDockedStage(restoreBounds: false);
-                Log("INFO", "Released Live Stage because the Roblox window was minimized.");
-                return;
-            }
-
-            // Detect if user manually dragged the Roblox window away by its title bar.
-            if ((DateTime.UtcNow - _lastStageSyncUtc).TotalMilliseconds > 450)
-            {
-                NativeMethods.RECT actualRect;
-                if (NativeMethods.GetWindowRect(_dockedHwnd, out actualRect) &&
-                    WindowStageLayout.HasWindowMovedExternally(_lastDockedRect, actualRect))
+                NativeMethods.RECT actual;
+                bool away = NativeMethods.IsIconic(_dockedHwnd) || NativeMethods.IsZoomed(_dockedHwnd) ||
+                    (NativeMethods.GetWindowRect(_dockedHwnd, out actual) && WindowStageLayout.HasWindowMovedExternally(_lastDockedRect, actual));
+                if (!away) _snapBacks = 0;
+                else if (++_snapBacks <= 5)
                 {
-                    string label = _tiles.ContainsKey(_dockedHwnd) ? _tiles[_dockedHwnd].Label : "Roblox window";
-                    ReleaseDockedStage(restoreBounds: false);
-                    Log("INFO", "Detached " + label + " from Live Stage after manual move.");
-                    return;
+                    RestoreWithoutFocus(_dockedHwnd);
+                    SyncDockedWindowToStage(activate: false, asyncMove: true);
                 }
+                else if (_snapBacks == 6)
+                    Log("WARN", "Roblox does not stay on the stage. If it is in fullscreen, press F11 in it, then click the stage.");
             }
 
             UpdateStageToolbarState();
@@ -1295,7 +1297,7 @@ namespace RoMulti
         {
             bool shouldPause = _performanceModeToggle != null &&
                                _performanceModeToggle.IsChecked == true &&
-                               _dockedHwnd == IntPtr.Zero &&
+                               !IsDocked(NativeMethods.GetForegroundWindow()) &&
                                IsForegroundMainRoblox();
 
             if (shouldPause == _dwmPausedForGaming) return;
@@ -1324,7 +1326,7 @@ namespace RoMulti
 
         private void SuspendWindowsOverview()
         {
-            ReleaseDockedStage(restoreBounds: true);
+            SuspendStage();
             UnregisterAllTileThumbnails();
         }
 
@@ -1337,6 +1339,7 @@ namespace RoMulti
                 UpdateTileVisualState(tile);
             }
             QueueThumbnailPositionRefresh();
+            if (_stageAway) ResumeStage();
         }
 
         private void UpdateStageToolbarState()
@@ -1352,7 +1355,7 @@ namespace RoMulti
             if (_stageEmptySub != null)
             {
                 _stageEmptySub.Text = _tiles.Count > 0
-                    ? "Click any open Roblox window on the left to dock it here and control your character live. Press Esc anytime to release."
+                    ? "Click any open Roblox window on the left to dock it here and control your character live. It stays in RoMulti until you choose Pop Out or Release."
                     : "Launch Roblox to see your game windows live in the sidebar, then select any window to play right inside RoMulti.";
             }
 

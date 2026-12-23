@@ -4,7 +4,7 @@ tags:
   - romulti
   - current-state
   - status
-updated: 2026-12-16
+updated: 2026-12-24
 version_released: 1.6.0
 version_working: 1.6.0
 ---
@@ -13,14 +13,19 @@ version_working: 1.6.0
 
 Back to [[00 - RoMulti Home]].
 
-## Status Snapshot (2026-12-16)
+## Status Snapshot (2026-12-24)
 
 - **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `main`)
 - **Event Watchers Hub:** [[05 - Event Watchers Hub]] — active: `CloverEventWatcher` (`D:\Roblox\Romulti\CloverEventWatcher`, `v1.6.0` on `NoOnesZ/Clover-Retribution-Event-Watcher`)
-- **Macros Hub:** [[06 - Macros Hub]] — active: `FischMacro` (`D:\Roblox\FischMacro`, `v1.0.9`, standalone `.exe` + RoMulti Extension `.dll`/`.zip`, **48/48 unit tests PASS**)
+- **Macros Hub:** [[06 - Macros Hub]] — active: `FischMacro` (`D:\Roblox\FischMacro`, local changes on top of `1.0.14`, not committed, version number still `1.0.14`; built into `D:\Roblox\FischMacro\build\` on 2026-12-24; tests 62 passed, 0 failed, 2 skipped on 2026-12-24)
 - **Latest GitHub Release:** **`v1.6.0`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.6.0
-- **Working Tree:** Clean `v1.6.0` release: dedicated **`Boost ▾`** top-bar popover separated from `Settings ▾`, Main Target FPS Cap (`Auto / 60 / 120 / 144 / 165 / 240 / 360` FPS via `GlobalBasicSettings_13.xml` `FramerateCap`), Windows Best Performance Power Overlay fallback for Modern Standby laptops, hidden Windows `PERFBOOSTMODE` CPU Turbo Boost picker (`Auto / Aggressive / Cool AFK`), and pure C# zero-DLL `GpuBoostEngine` for NVIDIA NVAPI DRS per-app `RobloxPlayerBeta.exe` profiles & AMD ADLX live Radeon Anti-Lag + Boost (all crash-guarded via `--cpu-cap-guard` and audited for zero race/restore bugs).
+- **Working Tree (2026-12-24):** `v1.6.0` plus uncommitted work (Desktops tab, background desktop, sticky docking; see [[Background Fishing]] section M). The `v1.6.0` release has: dedicated **`Boost ▾`** top-bar popover separated from `Settings ▾`, Main Target FPS Cap (`Auto / 60 / 120 / 144 / 165 / 240 / 360` FPS via `GlobalBasicSettings_13.xml` `FramerateCap`), Windows Best Performance Power Overlay fallback for Modern Standby laptops, hidden Windows `PERFBOOSTMODE` CPU Turbo Boost picker (`Auto / Aggressive / Cool AFK`), and pure C# zero-DLL `GpuBoostEngine` for NVIDIA NVAPI DRS per-app `RobloxPlayerBeta.exe` profiles & AMD ADLX live Radeon Anti-Lag + Boost (all crash-guarded via `--cpu-cap-guard` and audited for zero race/restore bugs).
 - **Local Verification:** `RoMulti/test.ps1` **99/99 PASS** (including live read-only `PowerReadACValueIndex` + live read-only `nvapi64.dll` DRS probe on RTX 3050 host), `/warn:4 /warnaserror` **0 warnings**, worst-case `MinWidth = 1040px` Top-Bar LayoutCheck **PASS** (`+17px` slack), and real `build/RoMulti.exe` (`1.6.0`) launch smoke test **PASS** (0 crash events).
+
+## Baseline Check (2026-12-23)
+
+- **Clover Event Watcher:** `test.ps1` **21/21 PASS**.
+- **FischMacro:** compiled in a temp folder with **0 warnings**; tests **49 passed, 0 failed, 2 skipped** when run outside the repo.
 
 ## Source Files (`src/`)
 
@@ -74,3 +79,4 @@ Back to [[00 - RoMulti Home]].
 
 1. Once the user approves pushing & releasing, bump versions (`RoMulti` `v1.5.1`, `CloverEventWatcher` `v1.6.1`), publish to GitHub Releases, and verify the in-app **`Update v1.5.1`** + Extension **`Check Update`** buttons.
 2. Cookie storage remains permanently skipped; all new Event Watchers and Macros are documented under their respective branches in [[05 - Event Watchers Hub]] and [[06 - Macros Hub]].
+3. Background fishing works in the RoMulti working copy (tested live 2026-12-24: about 350 fights in one hour while the owner used the PC). The Desktops tab, the Desktop AFK card and sticky docking are implemented there, not committed or released. Next: the owner decides about commit, release and version numbers. See [[Background Fishing]] section M. The owner said not to push to GitHub yet.

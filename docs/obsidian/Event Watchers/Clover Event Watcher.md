@@ -5,7 +5,7 @@ tags:
   - event-watcher
   - extension
   - clover-retribution
-updated: 2026-12-14
+updated: 2026-12-23
 version: 1.6.0
 repo: https://github.com/NoOnesZ/Clover-Retribution-Event-Watcher
 path: D:\Roblox\Romulti\CloverEventWatcher
@@ -46,6 +46,8 @@ Branch of [[05 - Event Watchers Hub]].
 - **Zero-SDK WinRT Bridge:** Always use the manual `AwaitOp<T>` bridge (never `WindowsRuntimeSystemExtensions.AsTask<T>`) because `.NET Framework 4.x` `csc.exe` does not match the SDK `Windows.winmd` identity.
 - **Multi-Scout Anti-Starvation:** `IsUserPhysicallyActive(15000)` is checked once per Auto-Peek batch and relies on `AntiAfkKeeper.BorrowWindowFocus`'s `SyntheticIdleLock` so Scout #2 is not aborted by Scout #1's `SendInput`.
 - **Do Not Touch Legacy Sibling:** `D:\Roblox\Romulti\EventDetector` is the legacy sibling repo; active development lives in `D:\Roblox\Romulti\CloverEventWatcher`.
+
+- **Background FischMacro Conflict:** Auto-Peek cannot run while FischMacro runs on the same desktop (focus lock held for the whole Fisch run, plus the 15 s idle check), see [[Background Fishing]].
 
 ## Build & Verification
 ```powershell

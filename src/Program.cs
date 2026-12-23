@@ -7,7 +7,7 @@ namespace RoMulti
 {
     internal static class Program
     {
-        internal const string Version = "1.6.0";
+        internal const string Version = "1.7.0";
         private const string AppMutexName = "RoMulti_SingleInstance_AppGuard";
 
         internal static bool TryParseWaitPidArg(string[] args, out int pid)
@@ -50,6 +50,22 @@ namespace RoMulti
             if (args.Length == 1 && args[0] == "--cpu-cap-guard")
             {
                 AfkOptimizer.RunCpuCapGuard();
+                return;
+            }
+
+            string setupVerb;
+            if (BackgroundSetup.TryParseVerb(args, out setupVerb))
+            {
+                Environment.ExitCode = BackgroundSetup.RunElevated(setupVerb);
+                return;
+            }
+
+            if (args.Length > 0 && args[0] == SessionRules.Argument)
+            {
+                int parentPid;
+                string cardId;
+                Environment.ExitCode = SessionRules.TryParseArguments(args, out parentPid, out cardId)
+                    ? SessionWindow.Run(parentPid, cardId) : 2;
                 return;
             }
 

@@ -5,7 +5,7 @@ tags:
   - constraints
   - pitfalls
   - lessons-learned
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 # Pitfalls & Hard Constraints
@@ -61,3 +61,17 @@ Findings reproduced on `c4ace54`. Candidate v1.4.1 included fixes with local reg
 11. **DPI Scaling on `SendInput` Absolute Mouse:** Never use `SystemParameters.VirtualScreen*` (WPF DIPs) for `SendInput(MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)` as it drifts on >100% DPI displays. Use `GetSystemMetrics(SM_*VIRTUALSCREEN)` in physical pixels, clamp to `[0, 65535]`, and verify cursor position with `GetCursorPos` before clicking.
 12. **In-Process `Assembly.Load(byte[])` Cannot Unload in .NET 4.x:** Loaded add-ons cannot be hot-reloaded in the same AppDomain; updates must flag `PendingRestart` and use `RestartSelf("--wait-pid <pid>")`.
 13. **Top Bar Width `MainWindow.MinWidth = 980px`:** Net top bar width is only `964px`. After adding buttons or tabs to the top bar, always verify measured layout width stays `≤ 964px` (no clipping).
+14. **WPF Theme Brushes Are Frozen:** Styles freeze theme brushes, so changing a brush's colour at a Dark/Light switch throws "read-only state". Bind with `ThemePalette.Live`.
+15. **Anti-AFK and Clover Need Reach:** Anti-AFK and Clover use the real mouse, which cannot reach a window outside every screen. Bring the window into reach for the click, then put it back (`AntiAfkKeeper.BringIntoReach`).
+16. **Uninstall Deletes Extension Data:** Uninstalling an extension deletes its `data` folder with the settings. Installing a zip over the installed one keeps it.
+17. **Roblox Rewrites the Shared Graphics File:** Roblox writes the shared graphics settings file back when it joins a game. Keep the owner's originals until that Roblox has ended and check again. RoMulti's normal *Launch AFK* now does the same, in the working copy (2026-12-24, not released).
+
+## 4. Multi-Account & Background Macro Constraints
+
+See [[Background Fishing]].
+
+- **One mouse and one foreground window per Windows session:** FischMacro sends synthetic input and pauses when its Roblox window loses focus. Two Fisch windows on one desktop cannot reel at once, and they occupy the owner's mouse. Background multi-account fishing needs one session per account.
+- **Focus lock held for the whole Fisch run:** `FischExtension` holds `ExtensionFocusLock` during a run, so Clover `TryBorrowInstanceFocus` fails and Anti-AFK pulses retry without running. Clover Auto-Peek also needs 15 s of physical idle, which FischMacro's synthetic clicks reset.
+- **Roblox emulator policy:** Roblox announced on 2025-08-07 that players without creator permissions are kicked if detected on an emulator. Do not build emulator-based multi-account setups or detection evasion.
+- **Windows Home multi-session:** one child session through the official API works on this PC (see [[Background Fishing]]); do not patch `termsrv` or replace Remote Desktop components from RoMulti. It can break on Windows Update and raises license and security concerns.
+- **Docking rules (working copy, not released, 2026-12-24):** a docked Roblox stays in RoMulti until the owner clicks Pop Out or Release. Set Main no longer pops it out. Roblox is moved out of sight instead of minimized. Still no `SetParent`.

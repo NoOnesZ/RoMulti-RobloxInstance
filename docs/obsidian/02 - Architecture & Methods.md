@@ -5,7 +5,7 @@ tags:
   - architecture
   - methods
   - win32
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 # Architecture & Methods
@@ -46,6 +46,7 @@ flowchart TD
 - **Files:** `MainWindow.Windows.cs`, `WindowStageLayout.cs`
 - **Live Sidebar Cards:** GPU-composited via `DwmRegisterThumbnail` with `SourceClientAreaOnly = true` and source dimensions from `GetClientRect`.
 - **Manual Viewport Clipping:** Because DWM thumbnails are not automatically clipped by WPF `ScrollViewer`, `WindowStageLayout.ComputeClippedThumbnail` computes the `Destination` rect + proportional `DWM_TNP_RECTSOURCE` crop so previews never overflow the sidebar.
+- **Docking rules (working copy, not released, 2026-12-24):** a docked Roblox stays in RoMulti until the owner clicks Pop Out or Release. Set Main no longer pops it out. Roblox is moved out of sight instead of minimized. Still no `SetParent`.
 - **Live Docking Without `SetParent`:** The Roblox window is positioned over `_stageHost` via `SetWindowPos` with Windows 10/11 transparent shadow frame compensation (`DWMWA_EXTENDED_FRAME_BOUNDS` via `ComputeFrameInsets` + `ComputeCompensatedDockRect`).
 - **Restore Modes (`Normal | 720p | Fullscreen`):**
   - `Normal`: Restores original pre-AFK/pre-dock bounds (`_preAfkWindowStates`) if `≥ 640×420`, or falls back to centered `1280×720` (clamped to 85% on small displays).
@@ -84,6 +85,7 @@ flowchart TD
 - **File:** `RobloxGraphicsSettings.cs`
 - Uses `XmlDocument` (with `DtdProcessing.Prohibit`, `XmlResolver = null`) + atomic writes via `.tmp` + `File.Replace`.
 - **Temporary Low-Spec AFK Launch:** Saves a `.romulti-pending.bak` recovery file containing `fpsCap:SHA256(preset)\n<originalXml>`, applies `Graphics=1 / 30 FPS / ReducedMotion=true`, and restores after 6 seconds (or on startup / `Set Main` / exit). If Roblox modified other XML properties during those 6 seconds, `RestorePresetProperties` restores only the 4 preset properties without overwriting user changes. Corrupt backups are quarantined before writing. When active XML is missing or incomplete, valid backups are kept and scheduled recovery retries.
+  - **Working copy, not released (2026-12-24):** the originals are kept until that Roblox has ended and are checked again, because Roblox writes the file back when it joins a game.
 - **Low-End Main Launch Preset:** `Off | G1·45 | G2·60 | G3·60` options permanently applied to XML before launching Main when enabled.
 
 ## 6. Disconnect/Crash Detector, Bookmarks, Hotkeys & Smart Layouts
@@ -102,3 +104,10 @@ flowchart TD
 - **Files:** `AppUpdater.cs`, `Program.cs`, `MainWindow.cs`
 - **Flow:** Silent non-blocking startup check + manual check in **Settings ▾** queries GitHub Releases `NoOnesZ/RoMulti-RobloxInstance`. When a newer release exists, the status bar displays an `Update vX.Y.Z` pill.
 - **Atomic Swap & Rollback:** Downloads `.exe`/`.zip` assets to a temp file (25 MB limit), verifies full x64 PE headers (`MZ`, `e_lfanew`, `PE\0\0`, Machine `0x8664`), rename-swaps `RoMulti.exe` → `RoMulti.exe.old`, launches the new process with `--wait-pid <pid>`, and runs `RollbackSwap` if startup fails. The new process automatically deletes `.old` once it acquires `AppMutexName`.
+
+---
+
+## 9. Background Desktop Session (working copy, not released, 2026-12-24)
+- **Official Windows child session:** `WTSEnableChildSessions` plus the RDP ActiveX control with `ConnectToChildSession`. This is the official API only. It works on this Windows 11 Home PC (see [[Background Fishing]]).
+- **Own RoMulti copy inside:** a scheduled task starts a RoMulti copy inside the child session. That copy talks to the main RoMulti.
+- **Desktop AFK card:** runs in that session and shows only Roblox. Details, tests and results: [[Background Fishing]].

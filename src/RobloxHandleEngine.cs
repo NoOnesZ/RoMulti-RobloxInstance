@@ -14,7 +14,7 @@ namespace RoMulti
         public const string SingletonEventToken = "ROBLOX_singletonEvent";
         public const string SingletonMutexToken = "ROBLOX_singletonMutex";
 
-        private const string TargetProcessName = "RobloxPlayerBeta";
+        internal const string TargetProcessName = "RobloxPlayerBeta";
 
         // Reuse the handle snapshot buffer during active scans.
         private static readonly int UniquePidFieldOffset =
@@ -79,7 +79,8 @@ namespace RoMulti
         public List<RobloxInstanceInfo> ScanRobloxInstances(
             IDictionary<int, string> customLabels,
             IDictionary<int, InstanceRole> roleMap,
-            bool queryAudioMute = true)
+            bool queryAudioMute = true,
+            List<RobloxInstanceInfo> otherSessions = null)
         {
             var result = new List<RobloxInstanceInfo>();
             var procMap = new Dictionary<ulong, RobloxInstanceInfo>();
@@ -97,6 +98,9 @@ namespace RoMulti
                         int pid = p.Id;
                         DateTime startTime = DateTime.MinValue;
                         try { startTime = p.StartTime; } catch { }
+
+                        int session = -1;
+                        try { session = p.SessionId; } catch { }
 
                         double memMb = 0;
                         try { memMb = p.WorkingSet64 / (1024.0 * 1024.0); } catch { }
@@ -122,6 +126,7 @@ namespace RoMulti
                         var info = new RobloxInstanceInfo
                         {
                             ProcessId = pid,
+                            SessionId = session,
                             Label = string.IsNullOrWhiteSpace(label) ? ("PID " + pid) : label,
                             Role = role,
                             IsEcoMode = isLowPriority,
@@ -160,6 +165,9 @@ namespace RoMulti
                                 .ThenBy(x => x.ProcessId)
                                 .ToList();
 
+            // Roblox in another Windows session (the background desktop) belongs to the copy that runs there.
+            ordered = SplitBySession(ordered, ChildSession.OwnId(), otherSessions);
+
             for (int i = 0; i < ordered.Count; i++)
             {
                 if (customLabels == null || !customLabels.ContainsKey(ordered[i].ProcessId))
@@ -190,6 +198,31 @@ namespace RoMulti
             }
 
             return ordered;
+        }
+
+        internal static List<RobloxInstanceInfo> SplitBySession(
+            IList<RobloxInstanceInfo> all,
+            int ownSession,
+            List<RobloxInstanceInfo> others)
+        {
+            var own = new List<RobloxInstanceInfo>();
+            foreach (var instance in all)
+            {
+                if (instance.SessionId == ownSession) own.Add(instance);
+                else if (others != null) others.Add(instance);
+            }
+            return own;
+        }
+
+        // For the Roblox log folder, which every session of the user shares: matching a log to
+        // a client is only right when all clients are known.
+        internal static List<RobloxInstanceInfo> WithOtherSessions(
+            List<RobloxInstanceInfo> own,
+            List<RobloxInstanceInfo> others)
+        {
+            var all = new List<RobloxInstanceInfo>(own);
+            all.AddRange(others);
+            return all;
         }
 
         public void PopulateHandleDetails(
@@ -978,6 +1011,20 @@ namespace RoMulti
                 message = "Failed to launch Roblox: " + ex.Message;
                 return false;
             }
+        }
+
+        // Every Roblox client on this PC, also in the background session: they share one settings file.
+        public static List<KeyValuePair<int, DateTime>> GetRunningClients()
+        {
+            var clients = new List<KeyValuePair<int, DateTime>>();
+            foreach (Process p in Process.GetProcessesByName(TargetProcessName))
+                using (p)
+                {
+                    try { clients.Add(new KeyValuePair<int, DateTime>(p.Id, p.StartTime.ToUniversalTime())); }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                }
+            return clients;
         }
 
         public static bool CloseOrKillProcess(int pid, out string error)

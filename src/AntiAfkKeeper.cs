@@ -32,6 +32,15 @@ namespace RoMulti
 
     public static class AntiAfkKeeper
     {
+        // Puts a window that is outside every screen where the mouse can reach it, until it is disposed. May return null.
+        internal static Func<IntPtr, IDisposable> BringIntoReach;
+
+        private static IDisposable InReach(IntPtr hwnd)
+        {
+            var bring = BringIntoReach;
+            return bring == null ? null : bring(hwnd);
+        }
+
         internal const int MainIdleMs = 120000;
 
         private static readonly Random Rng = new Random();
@@ -306,7 +315,7 @@ namespace RoMulti
                     settled = WaitForFocus(minimized ? 260 : 90, canContinue);
                     if (settled)
                     {
-                        try { completed = onFocused(canContinue); }
+                        try { using (InReach(hwnd)) completed = onFocused(canContinue); }
                         catch (Exception ex)
                         {
                             completed = false;
@@ -403,12 +412,15 @@ namespace RoMulti
                             ? AntiAfkMode.ClickOnly : inst.AntiAfkModeOverride == InstanceAntiAfkMode.Movement
                             ? AntiAfkMode.MovementPattern : mode;
                         TraceFocus(inst.ProcessId, "input " + effectiveMode);
-                        completed = PulseFocusedWindow(hwnd, effectiveMode, inst.ProcessId, canContinue);
-                        TraceFocus(inst.ProcessId, completed ? "input completed" : "input stopped");
-                        if (completed && onInstanceFocused != null && canContinue())
+                        using (InReach(hwnd))
                         {
-                            try { onInstanceFocused(inst.ProcessId, canContinue); }
-                            catch { }
+                            completed = PulseFocusedWindow(hwnd, effectiveMode, inst.ProcessId, canContinue);
+                            TraceFocus(inst.ProcessId, completed ? "input completed" : "input stopped");
+                            if (completed && onInstanceFocused != null && canContinue())
+                            {
+                                try { onInstanceFocused(inst.ProcessId, canContinue); }
+                                catch { }
+                            }
                         }
                     }
                 }

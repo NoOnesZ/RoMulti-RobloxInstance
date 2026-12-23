@@ -5,7 +5,7 @@ tags:
   - moc
   - macro
   - extensions
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 # Macros Hub
@@ -22,13 +22,16 @@ flowchart LR
     Home["00 - RoMulti Home"] --> MacroHub["06 - Macros Hub"]
     MacroHub --> Fisch["FischMacro"]
     MacroHub -.-> FutureMacro["Future Macro..."]
+    MacroHub -.-> BgFish["Background Fishing (research)"]
 ```
 
 ## Macros Registry
 
 | Name | Target Game | Packaging Mode | Local Repo | Version |
 | :--- | :--- | :--- | :--- | :--- |
-| [[FischMacro]] | Roblox Fisch | Standalone `.exe` + RoMulti Extension `.dll` / `.zip` | `D:\Roblox\FischMacro` (`NoOnesZ/FischMacro`) | `v1.0.2` |
+| [[FischMacro]] | Roblox Fisch | Standalone `.exe` + RoMulti Extension `.dll` / `.zip` + Android `.apk` | `D:\Roblox\FischMacro` (`NoOnesZ/FischMacro`) | `v1.0.13` (PC, released), `1.0.14` (PC, local, not released) / `android-v1.0.2` |
+
+Background desktop (RoMulti feature, not released): [[Background Fishing]] (works in the working copy, tested live 2026-12-24).
 
 ## Mandatory Standards for All Macros
 1. **100% External & Anti-Cheat Safe:** **ZERO memory injection**, **ZERO DLL injection**, **ZERO D3D11/Roblox hooking**. All detection uses screen pixel capture / OCR and all actions use standard Win32 `SendInput`.

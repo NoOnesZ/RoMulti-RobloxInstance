@@ -23,7 +23,8 @@ try {
         "/r:$wpf\PresentationFramework.dll", "/r:$wpf\PresentationCore.dll",
         "/r:$wpf\WindowsBase.dll", "/r:$framework\System.Xaml.dll",
         "/r:$framework\System.Net.Http.dll", "/r:$framework\System.Web.Extensions.dll",
-        "/r:$framework\System.IO.Compression.dll", "/r:$framework\System.IO.Compression.FileSystem.dll"
+        "/r:$framework\System.IO.Compression.dll", "/r:$framework\System.IO.Compression.FileSystem.dll",
+        "/r:$framework\System.ServiceProcess.dll", "/r:$wpf\WindowsFormsIntegration.dll"
     )
     & $compiler /nologo /platform:x64 "/out:$stateExe" /main:RoMulti.StateRegressionTests @stateRefs @stateSources (Join-Path $tests "StateRegressionTests.cs")
     if ($LASTEXITCODE -ne 0) { throw "State regression build failed." }
@@ -35,6 +36,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Extension regression build failed." }
     & $extExe $testRoot
     if ($LASTEXITCODE -ne 0) { throw "Extension regressions failed." }
+
+    $bgExe = Join-Path $testRoot "Background.exe"
+    & $compiler /nologo /platform:x64 "/out:$bgExe" /main:RoMulti.BackgroundRegressionTests @stateRefs @stateSources (Join-Path $tests "BackgroundRegressionTests.cs")
+    if ($LASTEXITCODE -ne 0) { throw "Background regression build failed." }
+    & $bgExe $testRoot
+    if ($LASTEXITCODE -ne 0) { throw "Background regressions failed." }
 }
 finally {
     $resolved = (Resolve-Path -LiteralPath $testRoot).ProviderPath

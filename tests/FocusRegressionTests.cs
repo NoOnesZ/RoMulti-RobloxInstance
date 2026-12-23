@@ -145,6 +145,13 @@ namespace RoMulti
             Console.WriteLine("PASS " + description);
         }
 
+        private sealed class Step : IDisposable
+        {
+            private readonly Action _end;
+            public Step(Action end) { _end = end; }
+            public void Dispose() { _end(); }
+        }
+
         public static void Main()
         {
             var first = new RobloxInstanceInfo { ProcessId = 10, WindowHandle = new IntPtr(10), Role = InstanceRole.AfkSaver };
@@ -154,6 +161,18 @@ namespace RoMulti
             var regular = AntiAfkKeeper.ExecutePulse(new[] { first, second }, AntiAfkMode.ClickOnly, false, false);
             Check(regular.PulsedCount == 2 && NativeMethods.GetForegroundWindow() == new IntPtr(20),
                 "Click pulses reach both clients and return focus normally");
+
+            // Docked windows wait outside every screen, where the real mouse cannot reach them.
+            NativeMethods.Reset(0);
+            string steps = "";
+            AntiAfkKeeper.BringIntoReach = hwnd =>
+            {
+                steps += "in" + hwnd + (NativeMethods.InputsSent == 0 ? " before click, " : ", ");
+                return new Step(() => steps += "out" + (NativeMethods.GetForegroundWindow() == hwnd ? " before focus returns" : " too late"));
+            };
+            var reached = AntiAfkKeeper.ExecutePulse(new[] { first }, AntiAfkMode.ClickOnly, false, false);
+            AntiAfkKeeper.BringIntoReach = null;
+            Check(reached.PulsedCount == 1 && steps == "in10 before click, out before focus returns", "A window outside every screen is brought into reach for the click only");
 
             NativeMethods.Reset(1);
             var fgSettle = AntiAfkKeeper.ExecutePulse(new[] { first, second }, AntiAfkMode.ClickOnly, false, false);

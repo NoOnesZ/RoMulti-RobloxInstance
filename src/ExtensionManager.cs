@@ -20,7 +20,8 @@ namespace RoMulti
         Disabled,
         Active,
         PendingRestart,
-        Error
+        Error,
+        RunningOnCard
     }
 
     public sealed class ManagedExtension
@@ -32,6 +33,15 @@ namespace RoMulti
         public IRoMultiHost Host { get; set; }
         public UIElement CachedView { get; set; }
         public bool LoadedInCurrentSession { get; set; }
+        public string CardName { get; set; } // set while it runs on a desktop card instead of here
+    }
+
+    // For the copy inside the background desktop: it uses the installed extensions but never changes them.
+    public sealed class ExtensionManagerOptions
+    {
+        public Func<string, string> DataDirFor { get; set; }
+        public Func<string, bool> EnabledFor { get; set; }
+        public bool ReadOnly { get; set; }
     }
 
     public sealed class ExtensionManager : IDisposable
@@ -46,6 +56,9 @@ namespace RoMulti
         private readonly Dictionary<string, Assembly> _loadedAssembliesById = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Assembly> _companionAssemblies = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         private readonly object _resolveLock = new object();
+        private readonly Dictionary<string, string> _cardNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly ExtensionManagerOptions _options;
+        private const string ReadOnlyError = "Extensions are installed and removed in the main RoMulti.";
         private volatile string _currentlyLoadingId;
         private bool _disposed;
 
@@ -55,8 +68,10 @@ namespace RoMulti
             string extensionsRoot,
             Func<InstalledExtensionRecord, string, IRoMultiHost> hostFactory,
             Action<string, string> log,
-            Action<Action> marshalToUi = null)
+            Action<Action> marshalToUi = null,
+            ExtensionManagerOptions options = null)
         {
+            _options = options ?? new ExtensionManagerOptions();
             _extensionsRoot = extensionsRoot ?? ExtensionInstaller.GetDefaultExtensionsRoot();
             _hostFactory = hostFactory;
             _log = log ?? ((l, m) => { });
@@ -130,10 +145,14 @@ namespace RoMulti
                     rec.PendingRestart = false;
                     clearedRestart = true;
                 }
+                if (_options.EnabledFor != null) rec.Enabled = _options.EnabledFor(rec.Id);
+                string cardName;
+                bool onCard = _cardNames.TryGetValue(rec.Id, out cardName);
                 loaded.Add(new ManagedExtension
                 {
                     Record = rec,
-                    Status = ExtensionRuntimeStatus.Disabled
+                    CardName = cardName,
+                    Status = onCard ? ExtensionRuntimeStatus.RunningOnCard : ExtensionRuntimeStatus.Disabled
                 });
             }
             lock (_listLock)
@@ -141,7 +160,7 @@ namespace RoMulti
                 _extensions.Clear();
                 _extensions.AddRange(loaded);
             }
-            if (clearedRestart)
+            if (clearedRestart && !_options.ReadOnly)
             {
                 ExtensionInstaller.SaveRegistry(_extensionsRoot, loaded.Select(e => e.Record).ToList());
             }
@@ -151,6 +170,7 @@ namespace RoMulti
         {
             foreach (var entry in SnapshotExtensions())
             {
+                if (entry.CardName != null) continue;
                 if (entry.Record == null || !entry.Record.Enabled)
                 {
                     lock (_listLock) entry.Status = ExtensionRuntimeStatus.Disabled;
@@ -169,6 +189,11 @@ namespace RoMulti
         public ManagedExtension InstallOrUpdate(StagedExtensionPackage staged, out string error)
         {
             error = null;
+            if (_options.ReadOnly)
+            {
+                error = ReadOnlyError;
+                return null;
+            }
             if (staged == null || staged.Manifest == null)
             {
                 error = "No staged package provided.";
@@ -222,6 +247,12 @@ namespace RoMulti
                 }
             }
 
+            if (existing.CardName != null)
+            {
+                lock (_listLock) existing.Status = ExtensionRuntimeStatus.RunningOnCard;
+                return existing;
+            }
+
             if (!record.Enabled)
             {
                 lock (_listLock)
@@ -259,6 +290,7 @@ namespace RoMulti
 
             entry.Record.Enabled = enabled;
             SaveAllRecords();
+            if (entry.CardName != null) return true; // only remembered until the card gives it back
 
             if (!enabled)
             {
@@ -289,9 +321,48 @@ namespace RoMulti
             return true;
         }
 
+        // An extension that takes the mouse runs in one place only. Null brings the copy of this window back.
+        public void SetRunningOnCard(string id, string cardName)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return;
+            var entry = Find(id);
+            lock (_listLock)
+            {
+                if (cardName == null) _cardNames.Remove(id);
+                else _cardNames[id] = cardName;
+                if (entry == null) return;
+                if (cardName == null && entry.CardName == null) return;
+                entry.CardName = cardName;
+                if (cardName != null)
+                {
+                    entry.ErrorMessage = null;
+                    entry.Status = ExtensionRuntimeStatus.RunningOnCard;
+                }
+            }
+            if (cardName != null)
+            {
+                DisposeInstanceSafely(entry, fromBackgroundThread: false);
+                return;
+            }
+            if (!entry.Record.Enabled)
+            {
+                lock (_listLock) entry.Status = ExtensionRuntimeStatus.Disabled;
+            }
+            else if (entry.Record.PendingRestart)
+            {
+                lock (_listLock) entry.Status = ExtensionRuntimeStatus.PendingRestart;
+            }
+            else LoadAndInitialize(entry);
+        }
+
         public bool Uninstall(string id, out string error)
         {
             error = null;
+            if (_options.ReadOnly)
+            {
+                error = ReadOnlyError;
+                return false;
+            }
             var entry = Find(id);
             if (entry != null)
             {
@@ -477,7 +548,9 @@ namespace RoMulti
             {
                 string extDir = Path.Combine(_extensionsRoot, entry.Record.Id);
                 string appDir = Path.Combine(extDir, "app");
-                string dataDir = Path.Combine(extDir, "data");
+                string dataDir = _options.DataDirFor != null
+                    ? _options.DataDirFor(entry.Record.Id)
+                    : Path.Combine(extDir, "data");
                 Directory.CreateDirectory(dataDir);
 
                 string dllPath = Path.Combine(appDir, entry.Record.EntryAssembly.Trim());
@@ -617,6 +690,7 @@ namespace RoMulti
 
         private void SaveAllRecords()
         {
+            if (_options.ReadOnly) return;
             try
             {
                 ExtensionInstaller.SaveRegistry(_extensionsRoot, SnapshotExtensions().Select(e => e.Record).ToList());

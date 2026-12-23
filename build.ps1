@@ -29,14 +29,18 @@ $refs = @(
     "/r:$framework\System.Net.Http.dll",
     "/r:$framework\System.Web.Extensions.dll",
     "/r:$framework\System.IO.Compression.dll",
-    "/r:$framework\System.IO.Compression.FileSystem.dll"
+    "/r:$framework\System.IO.Compression.FileSystem.dll",
+    "/r:$framework\System.ServiceProcess.dll",
+    "/r:$wpf\WindowsFormsIntegration.dll"
 )
 
-$sources = @("AssemblyInfo", "NativeMethods", "Models", "ExtensionApi", "ExtensionInstaller", "ExtensionManager", "ExtensionHostContext", "AppUpdater", "InstanceSessionStore", "GameBookmarkStore", "RobloxGraphicsSettings", "RobloxLogWatcher", "WindowStageLayout", "GpuBoostEngine", "AfkOptimizer", "AntiAfkKeeper", "PhysicalInputMonitor", "RobloxHandleEngine", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "MainWindow.Extensions", "Program") |
+$sources = @("AssemblyInfo", "NativeMethods", "Models", "ExtensionApi", "ExtensionInstaller", "ExtensionManager", "ExtensionHostContext", "AppUpdater", "InstanceSessionStore", "GameBookmarkStore", "RobloxGraphicsSettings", "RobloxLogWatcher", "WindowStageLayout", "StageDocking", "GpuBoostEngine", "AfkOptimizer", "AntiAfkKeeper", "PhysicalInputMonitor", "RobloxHandleEngine", "BackgroundSetup", "BackgroundView", "SessionTask", "DesktopCards", "ThemePalette", "SessionRules", "SessionLink", "SessionWindow", "BackgroundRules", "BackgroundDesktop", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "MainWindow.Desktops", "MainWindow.Docking", "MainWindow.Extensions", "Program") |
     ForEach-Object { Join-Path $root "src\$_.cs" }
 
 $cscArgs = @(
     "/nologo",
+    "/warn:4",
+    "/warnaserror+",
     "/target:winexe",
     "/platform:x64",
     "/optimize+",
