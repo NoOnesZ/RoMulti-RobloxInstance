@@ -21,6 +21,9 @@ namespace RoMulti
         {
             CheckPhysicalInputMonitor();
             CheckGraphics(args[0]);
+            CheckPresetHold(args[0]);
+            CheckSessionFilter(args[0]);
+            CheckStageDocking();
             CheckLogs(args[0]);
             CheckBookmarkRoles();
             CheckPerformance();
@@ -122,6 +125,162 @@ namespace RoMulti
             RobloxGraphicsSettings.RestorePendingFiles(path, backup);
             Check(File.ReadAllText(path) == original && !File.Exists(backup),
                 "RestorePendingFiles accepts and restores a 360 FPS recovery backup header");
+        }
+
+        private static string Settings(int fps, int quality)
+        {
+            return "<roblox><Item class='UserGameSettings'><Properties><int name='FramerateCap'>" + fps +
+                "</int><int name='GraphicsQualityLevel'>" + quality + "</int><string name='Other'>keep</string></Properties></Item></roblox>";
+        }
+
+        private static string ReadSettings(string path)
+        {
+            var document = new XmlDocument();
+            document.Load(path);
+            return document.SelectSingleNode("//*[@name='FramerateCap']").InnerText + "/" +
+                document.SelectSingleNode("//*[@name='GraphicsQualityLevel']").InnerText;
+        }
+
+        private static bool Eventually(Func<bool> condition, int timeoutMs)
+        {
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < timeoutMs)
+            {
+                try { if (condition()) return true; }
+                catch (IOException) { }
+                catch (XmlException) { }
+                System.Threading.Thread.Sleep(30);
+            }
+            return false;
+        }
+
+        private static void CheckPresetHold(string root)
+        {
+            string folder = Path.Combine(root, "hold");
+            Directory.CreateDirectory(folder);
+            RobloxGraphicsSettings.FolderOverride = folder;
+            RobloxGraphicsSettings.FirstRepairMs = 300;
+            RobloxGraphicsSettings.RepairEveryMs = 100;
+            RobloxGraphicsSettings.AfterEndMs = 150;
+            string path = RobloxGraphicsSettings.GetSettingsXmlPath(), backup = RobloxGraphicsSettings.GetBackupXmlPath();
+            try
+            {
+                string note;
+                File.WriteAllText(path, Settings(120, 3));
+                Check(RobloxGraphicsSettings.BeginTemporaryLowSpecLaunch(30, out note) && ReadSettings(path) == "30/1", "A low graphics start applies the preset");
+                RobloxGraphicsSettings.RepairHeldFiles(path, backup);
+                Check(ReadSettings(path) == "120/3" && File.Exists(backup), "The user's values come back and the originals are kept");
+                string low = RobloxGraphicsSettings.ApplyLowSpecPresetXml(Settings(120, 3), 30);
+                File.WriteAllText(path, low);
+                Check(RobloxGraphicsSettings.RepairHeldFiles(path, backup) && ReadSettings(path) == "120/3", "Low values that Roblox writes back later are repaired");
+                Check(!RobloxGraphicsSettings.RepairHeldFiles(path, backup), "Nothing is written when nothing changed");
+                File.WriteAllText(path, Settings(144, 3));
+                RobloxGraphicsSettings.RepairHeldFiles(path, backup);
+                Check(ReadSettings(path) == "144/3", "A value the user changed meanwhile is left alone");
+                File.WriteAllText(path, low);
+                RobloxGraphicsSettings.RepairHeldFiles(path, backup);
+                Check(ReadSettings(path) == "144/3", "The user's newest value comes back, not the one from before the start");
+                File.WriteAllText(path, "<roblox>");
+                try { RobloxGraphicsSettings.RepairHeldFiles(path, backup); }
+                catch (XmlException) { }
+                Check(File.Exists(backup), "A half written settings file keeps the originals");
+                File.WriteAllText(path, Settings(144, 3));
+                Check(RobloxGraphicsSettings.EndTemporaryLowSpecLaunch() == null && !File.Exists(backup), "A start that failed leaves nothing behind");
+
+                // The whole life of one background client, with a harmless program in its place.
+                File.WriteAllText(path, Settings(120, 3));
+                RobloxGraphicsSettings.BeginTemporaryLowSpecLaunch(30, out note);
+                using (var client = Process.Start(new ProcessStartInfo("ping.exe", "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
+                {
+                    RobloxGraphicsSettings.HoldPreset(client.Id, client.StartTime.ToUniversalTime(), null);
+                    Check(ReadSettings(path) == "30/1", "The preset stays until Roblox has read it");
+                    Check(Eventually(() => ReadSettings(path) == "120/3", 3000), "The user's values are back soon after the start");
+                    File.WriteAllText(path, low);
+                    Check(Eventually(() => ReadSettings(path) == "120/3", 3000), "They come back again while the client runs");
+                    Check(File.Exists(backup), "The originals are kept while the client runs");
+
+                    Check(RobloxGraphicsSettings.ApplyMainSmoothSettings(1, 60, out note), "A Main preset can be chosen while a low graphics client runs");
+                    System.Threading.Thread.Sleep(400);
+                    Check(ReadSettings(path) == "60/1", "A Main preset with the same low quality is not undone");
+
+                    Check(RobloxGraphicsSettings.RestorePendingPreset(true) == null && File.Exists(backup), "Closing RoMulti keeps the originals while the client runs");
+                    client.Kill();
+                    client.WaitForExit();
+                    File.WriteAllText(path, low);
+                    Check(Eventually(() => !File.Exists(backup), 4000) && ReadSettings(path) == "60/1", "The last write of the client is repaired after it ended");
+                }
+            }
+            finally
+            {
+                RobloxGraphicsSettings.FolderOverride = null;
+            }
+        }
+
+        private static void CheckStageDocking()
+        {
+            Check(StageDocking.OnForeground(false, false, true, false) == StageAction.ShowOnStage, "Activating a hidden docked Roblox shows it on the stage");
+            Check(StageDocking.OnForeground(false, false, true, true) == StageAction.None, "A borrowed focus never brings RoMulti forward");
+            Check(StageDocking.OnForeground(false, true, false, true) == StageAction.None, "A borrowed focus on the stage leaves RoMulti where it is");
+            Check(StageDocking.OnForeground(true, false, false, false) == StageAction.RaiseRoblox, "RoMulti in front brings the docked Roblox along");
+            Check(StageDocking.OnForeground(false, true, false, false) == StageAction.PutHostBehind, "The docked Roblox in front brings RoMulti along");
+            Check(StageDocking.OnForeground(false, false, false, false) == StageAction.None, "Another app in front changes nothing");
+            Check(StageDocking.AntiAfkAllowed(true, false), "A docked Roblox that is not in use still gets Anti-AFK");
+            Check(!StageDocking.AntiAfkAllowed(true, true), "No pulse into the docked Roblox the user is playing");
+            Check(StageDocking.AntiAfkAllowed(false, true), "A Roblox that is not docked keeps today's rule");
+
+            // A second screen left of the first and higher
+            var screens = new NativeMethods.RECT { Left = -1920, Top = -300, Right = 1920, Bottom = 1080 };
+            var window = new NativeMethods.RECT { Left = -200, Top = 50, Right = 760, Bottom = 590 };
+            var away = StageDocking.OutOfSight(window, screens);
+            Check(away.Top >= screens.Bottom && away.Left == -200 && away.Right == 760 && away.Bottom - away.Top == 540, "Out of sight is below every screen, with the same size");
+            Check(StageDocking.IsInSight(window, screens) && !StageDocking.IsInSight(away, screens), "A window below every screen is not in sight");
+
+            var records = new[]
+            {
+                new DockRecord { Handle = 77, ProcessId = 5, StartTicks = 123456789, Bounds = new NativeMethods.RECT { Left = -10, Top = 20, Right = 1270, Bottom = 740 }, WasMaximized = true },
+                new DockRecord { Handle = 78, ProcessId = 6, StartTicks = 9, Bounds = window }
+            };
+            var read = DockRecord.Parse(DockRecord.Format(records));
+            Check(read.Count == 2 && read[0].Bounds.Left == -10 && read[0].Bounds.Top == 20 && read[0].Bounds.Right == 1270 && read[0].Bounds.Bottom == 740 && read[0].WasMaximized && !read[1].WasMaximized,
+                "The original place of a docked window survives a crash exactly");
+            Check(read[0].Matches(5, 123456789) && !read[0].Matches(5, 5) && !read[0].Matches(6, 123456789), "A window of another process or a reused process id is left alone");
+            Check(DockRecord.Parse(null).Count == 0 && DockRecord.Parse("x|1|2\n77|5|abc|1|2|3|4|0").Count == 0, "Damaged docking data is ignored");
+        }
+
+        private static void CheckSessionFilter(string root)
+        {
+            var first = new RobloxInstanceInfo { ProcessId = 1, SessionId = 1 };
+            var background = new RobloxInstanceInfo { ProcessId = 2, SessionId = 3 };
+            var second = new RobloxInstanceInfo { ProcessId = 3, SessionId = 1 };
+            var unknown = new RobloxInstanceInfo { ProcessId = 4, SessionId = -1 };
+            var others = new List<RobloxInstanceInfo>();
+            var own = RobloxHandleEngine.SplitBySession(new[] { first, background, second, unknown }, 1, others);
+            Check(own.Count == 2 && own[0] == first && own[1] == second, "Only Roblox of the own Windows session is managed, in the same order");
+            Check(others.Count == 2 && others[0] == background && others[1] == unknown, "A Roblox with an unknown session is never managed");
+            Check(RobloxHandleEngine.SplitBySession(new[] { background }, 1, null).Count == 0, "Other sessions are left out even when nobody asks for them");
+            Check(new RobloxInstanceInfo().SessionId == -1, "A session that was not read counts as unknown");
+
+            // The background client started a second later: with only the own list, its log could be given to the own client.
+            string dir = Path.Combine(root, "session-logs");
+            Directory.CreateDirectory(dir);
+            DateTime start = DateTime.UtcNow.AddSeconds(-6);
+            var mine = new RobloxInstanceInfo { ProcessId = 6100, SessionId = 1, StartTime = start };
+            var other = new RobloxInstanceInfo { ProcessId = 6101, SessionId = 3, StartTime = start.AddSeconds(1) };
+            string otherLog = Path.Combine(dir, "0.750_Player_Other_last.log"), myLog = Path.Combine(dir, "0.750_Player_Mine_last.log");
+            File.WriteAllText(otherLog, "! Joining game with placeid:777777\n");
+            File.SetCreationTimeUtc(otherLog, start.AddSeconds(1.5));
+            RobloxLogWatcher.PollLogsForInstances(RobloxHandleEngine.WithOtherSessions(new List<RobloxInstanceInfo> { mine }, new List<RobloxInstanceInfo> { other }), dir);
+            string place, reason;
+            bool disconnected, alert;
+            RobloxLogWatcher.TryGetState(mine.ProcessId, out place, out disconnected, out reason, out alert);
+            Check(place == null, "The log of a background client is not given to the own client");
+            File.WriteAllText(myLog, "! Joining game with placeid:888888\n");
+            File.SetCreationTimeUtc(myLog, start.AddSeconds(0.5));
+            RobloxLogWatcher.PollLogsForInstances(RobloxHandleEngine.WithOtherSessions(new List<RobloxInstanceInfo> { mine }, new List<RobloxInstanceInfo> { other }), dir);
+            RobloxLogWatcher.TryGetState(mine.ProcessId, out place, out disconnected, out reason, out alert);
+            string otherPlace;
+            RobloxLogWatcher.TryGetState(other.ProcessId, out otherPlace, out disconnected, out reason, out alert);
+            Check(place == "888888" && otherPlace == "777777", "Clients in two sessions each get their own log");
         }
 
         private static void CheckLogs(string root)

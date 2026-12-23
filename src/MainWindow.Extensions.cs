@@ -34,27 +34,7 @@ namespace RoMulti
 
         private ExtensionThemePalette BuildCurrentThemePalette()
         {
-            return new ExtensionThemePalette
-            {
-                IsDark = _darkTheme,
-                BgCanvas = BgCanvas,
-                BgSurface = BgSurface,
-                BgElevated = BgElevated,
-                BgHover = BgHover,
-                BorderSubtle = BorderSubtle,
-                TextPrimary = TextPrimary,
-                TextSecondary = TextSecondary,
-                AccentBlue = AccentBlue,
-                AccentBlueBg = AccentBlueBg,
-                TealAccent = TealAccent,
-                TealBg = TealBg,
-                StatusGreen = StatusGreen,
-                StatusGreenBg = StatusGreenBg,
-                StatusAmber = StatusAmber,
-                StatusAmberBg = StatusAmberBg,
-                StatusRed = StatusRed,
-                StatusRedBg = StatusRedBg
-            };
+            return _palette.ToExtensionPalette();
         }
 
         private IReadOnlyList<ExtensionInstanceSnapshot> BuildExtensionSnapshots(IList<RobloxInstanceInfo> source)
@@ -72,7 +52,7 @@ namespace RoMulti
                         Label = inst.Label ?? "",
                         IsMain = inst.Role == InstanceRole.Main,
                         IsAfkSaver = inst.Role == InstanceRole.AfkSaver,
-                        IsDocked = inst.WindowHandle != IntPtr.Zero && inst.WindowHandle == _dockedHwnd,
+                        IsDocked = inst.WindowHandle != IntPtr.Zero && inst.WindowHandle == _dockedHwnd && !_stageAway,
                         PlaceId = inst.PlaceId ?? "",
                         IsDisconnected = inst.IsDisconnected,
                         StartTimeUtc = inst.StartTime == DateTime.MinValue ? DateTime.MinValue : inst.StartTime.ToUniversalTime()
@@ -106,6 +86,9 @@ namespace RoMulti
             };
 
             _extensionManager.LoadInstalledRegistry();
+            LoadCards();
+            AssignMouseExtensions();
+            AwaitUi(ReadSetupAsync());
             _extensionManager.InitializeAllEnabled();
             if (_selectedExtensionId == null && _extensionManager.Extensions.Count > 0)
                 _selectedExtensionId = _extensionManager.Extensions[0].Record.Id;
@@ -166,6 +149,7 @@ namespace RoMulti
 
         private void SyncSelectedExtensionUi()
         {
+            RebuildCardExtensions();
             RebuildExtensionsSidebar();
             RefreshSelectedExtensionView();
             if (_extensionManager != null && _extensionsTab != null && _extensionsTab.IsChecked == true)
@@ -319,6 +303,8 @@ namespace RoMulti
                     SetPillStyle(statusPill, statusText, "Restart", StatusAmberBg, StatusAmber, StatusAmber);
                 else if (item.Status == ExtensionRuntimeStatus.Error)
                     SetPillStyle(statusPill, statusText, "Error", StatusRedBg, StatusRed, StatusRed);
+                else if (item.Status == ExtensionRuntimeStatus.RunningOnCard)
+                    SetPillStyle(statusPill, statusText, "On card", AccentBlueBg, AccentBlue, AccentBlue);
                 else
                     SetPillStyle(statusPill, statusText, "Disabled", BgCanvas, TextSecondary, BorderSubtle);
 
@@ -408,6 +394,17 @@ namespace RoMulti
 
             var entry = _extensionManager.Find(_selectedExtensionId) ?? _extensionManager.Extensions[0];
             _selectedExtensionId = entry.Record.Id;
+
+            if (entry.Status == ExtensionRuntimeStatus.RunningOnCard)
+            {
+                _extensionContentHost.Content = BuildExtensionPlaceholderCard(
+                    entry.Record.Name,
+                    "Running on card \"" + entry.CardName + "\". It takes the mouse, so it runs in one place only. " +
+                    "Untick it on the card in the Desktops tab to use it here again.",
+                    null,
+                    null);
+                return;
+            }
 
             if (entry.Status == ExtensionRuntimeStatus.PendingRestart)
             {
@@ -781,9 +778,18 @@ namespace RoMulti
         private void ConfirmUninstallExtension(ManagedExtension entry)
         {
             if (entry == null || entry.Record == null) return;
+            DesktopCard card = Card;
+            bool onCard = card != null && card.ExtensionIds.Contains(entry.Record.Id, StringComparer.OrdinalIgnoreCase);
+            if (onCard && _background.IsRunning)
+            {
+                MessageBox.Show(this, entry.Record.Name + " is running on the card \"" + card.Name + "\". Stop the card first.",
+                    "Uninstall Extension", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
             var res = MessageBox.Show(
                 this,
-                string.Format("Uninstall '{0}'?\nThis removes the extension files and its saved configuration folder cleanly.", entry.Record.Name),
+                string.Format("Uninstall '{0}'?\nThis removes the extension files and its saved configuration folder cleanly.", entry.Record.Name) +
+                    (onCard ? "\nIt also removes it and its settings from the card \"" + card.Name + "\"." : ""),
                 "Uninstall Extension",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning);
@@ -797,6 +803,7 @@ namespace RoMulti
                 return;
             }
 
+            RemoveFromCard(entry.Record.Id);
             if (string.Equals(_selectedExtensionId, entry.Record.Id, StringComparison.OrdinalIgnoreCase))
                 _selectedExtensionId = _extensionManager.Extensions.Count > 0 ? _extensionManager.Extensions[0].Record.Id : null;
             SyncSelectedExtensionUi();
@@ -804,6 +811,12 @@ namespace RoMulti
 
         private void RestartRoMultiForExtensions()
         {
+            AwaitUi(RestartForExtensionsAsync());
+        }
+
+        private async Task RestartForExtensionsAsync()
+        {
+            if (!await StopBackgroundFirstAsync("restart RoMulti")) return;
             if (!RestartSelf(null, asAdmin: false))
                 MessageBox.Show(this, "Could not restart RoMulti automatically. Please close and reopen RoMulti manually.", "Restart Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }

@@ -127,6 +127,7 @@ namespace RoMulti
         private string _lastUptime;
         public event PropertyChangedEventHandler PropertyChanged;
         public int ProcessId { get; set; }
+        public int SessionId { get; set; } // Windows session, -1 = unknown
         public string Label { get; set; }
         public InstanceRole Role { get; set; }
         public bool IsAudioMuted { get; set; }
@@ -164,6 +165,7 @@ namespace RoMulti
             Handles = new List<RobloxHandleInfo>();
             Windows = new List<RobloxWindowInfo>();
             Role = InstanceRole.Main;
+            SessionId = -1;
         }
 
         internal void UpdateDisplay(RobloxInstanceInfo next)

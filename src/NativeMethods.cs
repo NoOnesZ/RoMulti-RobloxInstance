@@ -29,6 +29,7 @@ namespace RoMulti
         public const int SW_RESTORE = 9;
 
         public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+        public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
 
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
@@ -40,6 +41,27 @@ namespace RoMulti
 
         public const int WM_EXITSIZEMOVE = 0x0232;
         public const int WM_HOTKEY = 0x0312;
+        public const int WM_SYSCOMMAND = 0x0112;
+        public const int SC_MINIMIZE = 0xF020;
+        public const uint ES_CONTINUOUS = 0x80000000;
+        public const uint ES_SYSTEM_REQUIRED = 0x00000001;
+
+        [DllImport("kernel32.dll")]
+        public static extern uint SetThreadExecutionState(uint flags);
+
+        public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+
+        public delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+
+        // Out of context: Windows only tells this process about it, nothing is loaded into others.
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr module, WinEventProc callback, uint process, uint thread, uint flags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool UnhookWinEvent(IntPtr hook);
+
         public const uint MOD_ALT = 0x0001;
         public const uint MOD_CONTROL = 0x0002;
         public const uint MOD_NOREPEAT = 0x4000;
@@ -634,6 +656,83 @@ namespace RoMulti
             {
                 if (hToken != IntPtr.Zero) CloseHandle(hToken);
             }
+        }
+
+        // --- Background desktop (child session) ---
+
+        internal const uint SERVICE_NO_CHANGE = 0xFFFFFFFF;
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool WTSEnableChildSessions([MarshalAs(UnmanagedType.Bool)] bool enable);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool WTSIsChildSessionsEnabled([MarshalAs(UnmanagedType.Bool)] out bool enabled);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool WTSGetChildSessionId(out uint sessionId);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool WTSLogoffSession(IntPtr server, uint sessionId, [MarshalAs(UnmanagedType.Bool)] bool wait);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool ChangeServiceConfig(SafeHandle service, uint type, uint start, uint errorControl,
+            string path, string loadOrderGroup, IntPtr tagId, string dependencies, string account, string password, string displayName);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool WTSQuerySessionInformation(IntPtr server, uint sessionId, int infoClass, out IntPtr buffer, out uint bytes);
+
+        [DllImport("wtsapi32.dll")]
+        private static extern void WTSFreeMemory(IntPtr memory);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        internal static extern IntPtr FindWindow(string className, string windowName);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+
+        [DllImport("user32.dll")]
+        private static extern bool CloseDesktop(IntPtr desktop);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool GetUserObjectInformation(IntPtr handle, int index, System.Text.StringBuilder info, int bytes, out int needed);
+
+        // "Default" is the normal desktop. Anything else, or null, means a lock, sign-in or permission screen.
+        internal static string GetInputDesktopName()
+        {
+            IntPtr desktop = OpenInputDesktop(0, false, 1);
+            if (desktop == IntPtr.Zero) return null;
+            try
+            {
+                var name = new System.Text.StringBuilder(128);
+                int needed;
+                return GetUserObjectInformation(desktop, 2, name, name.Capacity * 2, out needed) ? name.ToString() : null;
+            }
+            finally { CloseDesktop(desktop); }
+        }
+
+        internal static bool IsOwnSessionDisconnected()
+        {
+            IntPtr buffer;
+            uint bytes;
+            if (!WTSQuerySessionInformation(IntPtr.Zero, 0xFFFFFFFF, 8, out buffer, out bytes)) return false;
+            try { return bytes >= 4 && Marshal.ReadInt32(buffer) == 4; } // WTSConnectState: WTSDisconnected
+            finally { WTSFreeMemory(buffer); }
+        }
+
+        internal static bool HasChildSession()
+        {
+            uint id;
+            return WTSGetChildSessionId(out id) && id != 0xFFFFFFFF;
         }
     }
 }

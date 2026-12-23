@@ -15,11 +15,11 @@ namespace RoMulti
 {
     public sealed partial class MainWindow
     {
-        private static readonly FontFamily AppFont = new FontFamily("Segoe UI");
+        private static readonly FontFamily AppFont = ThemePalette.AppFont;
         private static readonly FontFamily MonoFont = new FontFamily("Consolas");
         private static readonly SolidColorBrush ActionBlue = MakeColorBrush("#2563EB");
 
-        private readonly List<ThemeColor> _themeColors = new List<ThemeColor>();
+        private readonly ThemePalette _palette = new ThemePalette();
         private ControlTemplate _modernSwitchTemplate;
         private Style _segmentOptionStyle;
         private readonly SolidColorBrush BgCanvas;
@@ -41,32 +41,6 @@ namespace RoMulti
         private readonly SolidColorBrush StatusRedBg;
         private bool _darkTheme;
 
-        private sealed class ThemeColor
-        {
-            private readonly Color _dark;
-            private readonly Color _light;
-            public SolidColorBrush Brush { get; private set; }
-
-            public ThemeColor(string dark, string light)
-            {
-                _dark = (Color)ColorConverter.ConvertFromString(dark);
-                _light = (Color)ColorConverter.ConvertFromString(light);
-                Brush = new SolidColorBrush(_dark);
-            }
-
-            public void Apply(bool dark)
-            {
-                Brush.Color = dark ? _dark : _light;
-            }
-        }
-
-        private SolidColorBrush AddThemeColor(string dark, string light)
-        {
-            var color = new ThemeColor(dark, light);
-            _themeColors.Add(color);
-            return color.Brush;
-        }
-
         private static SolidColorBrush MakeColorBrush(string value)
         {
             var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));
@@ -77,8 +51,7 @@ namespace RoMulti
         private void ApplyTheme(bool dark)
         {
             _darkTheme = dark;
-            foreach (var color in _themeColors)
-                color.Apply(dark);
+            _palette.Apply(dark);
 
             NativeMethods.SetTitleBarTheme(new WindowInteropHelper(this).Handle, dark);
             NotifyExtensionsThemeChanged();
@@ -150,141 +123,6 @@ namespace RoMulti
             SaveStringSetting("Theme", dark ? "Dark" : "Light");
         }
 
-        private void RegisterGlobalDesktopStyles()
-        {
-            // ToolTip style
-            var tooltipStyle = new Style(typeof(ToolTip));
-            tooltipStyle.Setters.Add(new Setter(Control.FontFamilyProperty, AppFont));
-            tooltipStyle.Setters.Add(new Setter(Control.FontSizeProperty, 12.0));
-            tooltipStyle.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
-            tooltipStyle.Setters.Add(new Setter(Control.BackgroundProperty, BgElevated));
-            tooltipStyle.Setters.Add(new Setter(Control.BorderBrushProperty, BorderSubtle));
-            tooltipStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(9, 5, 9, 5)));
-            Resources.Add(typeof(ToolTip), tooltipStyle);
-
-            // Modern slim rounded ScrollBar style supporting both Vertical and Horizontal orientations
-            var sbStyle = new Style(typeof(ScrollBar));
-            sbStyle.Setters.Add(new Setter(FrameworkElement.WidthProperty, 8.0));
-            sbStyle.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 8.0));
-            sbStyle.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
-            sbStyle.Setters.Add(new Setter(Control.BorderBrushProperty, BorderSubtle));
-            sbStyle.Setters.Add(new Setter(Control.ForegroundProperty, TextSecondary));
-
-            const string sbThumbXaml =
-                "      <Thumb>" +
-                "        <Thumb.Template>" +
-                "          <ControlTemplate TargetType='Thumb'>" +
-                "            <Border x:Name='Bar' Margin='1.5' CornerRadius='3.5' Background='{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ScrollBar}}'/>" +
-                "            <ControlTemplate.Triggers>" +
-                "              <Trigger Property='IsMouseOver' Value='True'>" +
-                "                <Setter TargetName='Bar' Property='Background' Value='{Binding Foreground, RelativeSource={RelativeSource AncestorType=ScrollBar}}'/>" +
-                "              </Trigger>" +
-                "            </ControlTemplate.Triggers>" +
-                "          </ControlTemplate>" +
-                "        </Thumb.Template>" +
-                "      </Thumb>";
-
-            const string sbVertTemplateXaml =
-                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>" +
-                "  <Track x:Name='PART_Track' IsDirectionReversed='True'>" +
-                "    <Track.DecreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageUpCommand'/></Track.DecreaseRepeatButton>" +
-                "    <Track.IncreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageDownCommand'/></Track.IncreaseRepeatButton>" +
-                "    <Track.Thumb>" + sbThumbXaml + "</Track.Thumb>" +
-                "  </Track>" +
-                "</ControlTemplate>";
-
-            const string sbHorizTemplateXaml =
-                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>" +
-                "  <Track x:Name='PART_Track' IsDirectionReversed='False'>" +
-                "    <Track.DecreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageLeftCommand'/></Track.DecreaseRepeatButton>" +
-                "    <Track.IncreaseRepeatButton><RepeatButton Opacity='0' Focusable='False' Command='ScrollBar.PageRightCommand'/></Track.IncreaseRepeatButton>" +
-                "    <Track.Thumb>" + sbThumbXaml + "</Track.Thumb>" +
-                "  </Track>" +
-                "</ControlTemplate>";
-
-            sbStyle.Setters.Add(new Setter(Control.TemplateProperty, System.Windows.Markup.XamlReader.Parse(sbVertTemplateXaml)));
-            var horizTrigger = new Trigger { Property = ScrollBar.OrientationProperty, Value = Orientation.Horizontal };
-            horizTrigger.Setters.Add(new Setter(FrameworkElement.WidthProperty, double.NaN));
-            horizTrigger.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 0.0));
-            horizTrigger.Setters.Add(new Setter(FrameworkElement.HeightProperty, 8.0));
-            horizTrigger.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 8.0));
-            horizTrigger.Setters.Add(new Setter(Control.TemplateProperty, System.Windows.Markup.XamlReader.Parse(sbHorizTemplateXaml)));
-            sbStyle.Triggers.Add(horizTrigger);
-            Resources.Add(typeof(ScrollBar), sbStyle);
-
-            // Live theme resources for XAML ControlTemplates (ComboBox popup & hover states)
-            Resources["RoMultiBgSurface"] = BgSurface;
-            Resources["RoMultiBorderSubtle"] = BorderSubtle;
-            Resources["RoMultiTextSecondary"] = TextSecondary;
-            Resources["RoMultiAccentBlue"] = AccentBlue;
-
-            // Modern themed ComboBox & ComboBoxItem (readable in both Dark & Light modes)
-            var cbStyle = new Style(typeof(ComboBox));
-            cbStyle.Setters.Add(new Setter(Control.BackgroundProperty, BgElevated));
-            cbStyle.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
-            cbStyle.Setters.Add(new Setter(Control.BorderBrushProperty, BorderSubtle));
-            cbStyle.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
-            cbStyle.Setters.Add(new Setter(Control.FontFamilyProperty, AppFont));
-            cbStyle.Setters.Add(new Setter(Control.FontSizeProperty, 12.0));
-            cbStyle.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
-            cbStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(9, 4, 24, 4)));
-
-            const string cbTemplateXaml =
-                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ComboBox'>" +
-                "  <Grid>" +
-                "    <ToggleButton x:Name='ToggleBtn' Focusable='False' ClickMode='Press' IsChecked='{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}'>" +
-                "      <ToggleButton.Template>" +
-                "        <ControlTemplate TargetType='ToggleButton'>" +
-                "          <Border x:Name='CbBd' CornerRadius='7' Background='{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}' BorderBrush='{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}' BorderThickness='{Binding BorderThickness, RelativeSource={RelativeSource AncestorType=ComboBox}}'>" +
-                "            <Path Data='M 0,0 L 4,4 L 8,0' Stroke='{DynamicResource RoMultiTextSecondary}' StrokeThickness='1.5' StrokeStartLineCap='Round' StrokeEndLineCap='Round' HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,1,9,0'/>" +
-                "          </Border>" +
-                "          <ControlTemplate.Triggers>" +
-                "            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='CbBd' Property='BorderBrush' Value='{DynamicResource RoMultiAccentBlue}'/></Trigger>" +
-                "            <Trigger Property='IsChecked' Value='True'><Setter TargetName='CbBd' Property='BorderBrush' Value='{DynamicResource RoMultiAccentBlue}'/></Trigger>" +
-                "          </ControlTemplate.Triggers>" +
-                "        </ControlTemplate>" +
-                "      </ToggleButton.Template>" +
-                "    </ToggleButton>" +
-                "    <ContentPresenter x:Name='ContentSite' IsHitTestVisible='False' Content='{TemplateBinding SelectionBoxItem}' ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}' Margin='{TemplateBinding Padding}' VerticalAlignment='Center' HorizontalAlignment='Left'/>" +
-                "    <Popup x:Name='PART_Popup' Placement='Bottom' VerticalOffset='4' IsOpen='{TemplateBinding IsDropDownOpen}' AllowsTransparency='True' Focusable='False' PopupAnimation='Fade'>" +
-                "      <Border MinWidth='{TemplateBinding ActualWidth}' MaxHeight='{TemplateBinding MaxDropDownHeight}' Background='{DynamicResource RoMultiBgSurface}' BorderBrush='{DynamicResource RoMultiBorderSubtle}' BorderThickness='1' CornerRadius='8' Padding='4'>" +
-                "        <ScrollViewer VerticalScrollBarVisibility='Auto'><ItemsPresenter/></ScrollViewer>" +
-                "      </Border>" +
-                "    </Popup>" +
-                "  </Grid>" +
-                "  <ControlTemplate.Triggers>" +
-                "    <Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='0.45'/></Trigger>" +
-                "  </ControlTemplate.Triggers>" +
-                "</ControlTemplate>";
-            cbStyle.Setters.Add(new Setter(Control.TemplateProperty, System.Windows.Markup.XamlReader.Parse(cbTemplateXaml)));
-            Resources.Add(typeof(ComboBox), cbStyle);
-
-            var cbiStyle = new Style(typeof(ComboBoxItem));
-            var cbiTpl = new ControlTemplate(typeof(ComboBoxItem));
-            var cbiBd = new FrameworkElementFactory(typeof(Border));
-            cbiBd.Name = "CbiBd";
-            cbiBd.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-            cbiBd.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
-            cbiBd.SetValue(Border.PaddingProperty, new Thickness(8, 5, 8, 5));
-            cbiBd.SetValue(FrameworkElement.CursorProperty, Cursors.Hand);
-            var cbiCp = new FrameworkElementFactory(typeof(ContentPresenter));
-            cbiCp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            cbiBd.AppendChild(cbiCp);
-            cbiTpl.VisualTree = cbiBd;
-            var cbiHover = new Trigger { Property = ComboBoxItem.IsHighlightedProperty, Value = true };
-            cbiHover.Setters.Add(new Setter(Border.BackgroundProperty, BgHover, "CbiBd"));
-            cbiTpl.Triggers.Add(cbiHover);
-            var cbiSel = new Trigger { Property = ComboBoxItem.IsSelectedProperty, Value = true };
-            cbiSel.Setters.Add(new Setter(Border.BackgroundProperty, AccentBlueBg, "CbiBd"));
-            cbiSel.Setters.Add(new Setter(Control.ForegroundProperty, AccentBlue));
-            cbiTpl.Triggers.Add(cbiSel);
-            cbiStyle.Setters.Add(new Setter(Control.TemplateProperty, cbiTpl));
-            cbiStyle.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
-            cbiStyle.Setters.Add(new Setter(Control.FontFamilyProperty, AppFont));
-            cbiStyle.Setters.Add(new Setter(Control.FontSizeProperty, 12.0));
-            Resources.Add(typeof(ComboBoxItem), cbiStyle);
-        }
-
         private ToggleButton CreateModernSwitch(string label, bool isChecked, string tooltip)
         {
             if (_modernSwitchTemplate == null)
@@ -299,8 +137,8 @@ namespace RoMulti
                 track.SetValue(FrameworkElement.WidthProperty, 32.0);
                 track.SetValue(FrameworkElement.HeightProperty, 18.0);
                 track.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
-                track.SetValue(Border.BackgroundProperty, BgElevated);
-                track.SetValue(Border.BorderBrushProperty, BorderSubtle);
+                track.SetBinding(Border.BackgroundProperty, ThemePalette.Live(BgElevated));
+                track.SetBinding(Border.BorderBrushProperty, ThemePalette.Live(BorderSubtle));
                 track.SetValue(Border.BorderThicknessProperty, new Thickness(1));
                 track.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
                 track.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 8, 0));
@@ -310,7 +148,7 @@ namespace RoMulti
                 knob.SetValue(FrameworkElement.WidthProperty, 12.0);
                 knob.SetValue(FrameworkElement.HeightProperty, 12.0);
                 knob.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-                knob.SetValue(Border.BackgroundProperty, TextSecondary);
+                knob.SetBinding(Border.BackgroundProperty, ThemePalette.Live(TextSecondary));
                 knob.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
                 knob.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
                 knob.SetValue(FrameworkElement.MarginProperty, new Thickness(2, 0, 2, 0));
@@ -497,16 +335,16 @@ namespace RoMulti
             {
                 var style = new Style(typeof(RadioButton));
                 style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
-                style.Setters.Add(new Setter(Control.ForegroundProperty, TextSecondary));
+                style.Setters.Add(new Setter(Control.ForegroundProperty, ThemePalette.Live(TextSecondary)));
                 style.Setters.Add(new Setter(Control.BorderBrushProperty, Brushes.Transparent));
                 style.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.Medium));
                 var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-                hover.Setters.Add(new Setter(Control.ForegroundProperty, TextPrimary));
+                hover.Setters.Add(new Setter(Control.ForegroundProperty, ThemePalette.Live(TextPrimary)));
                 style.Triggers.Add(hover);
                 var selected = new Trigger { Property = RadioButton.IsCheckedProperty, Value = true };
-                selected.Setters.Add(new Setter(Control.BackgroundProperty, AccentBlueBg));
-                selected.Setters.Add(new Setter(Control.ForegroundProperty, AccentBlue));
-                selected.Setters.Add(new Setter(Control.BorderBrushProperty, AccentBlue));
+                selected.Setters.Add(new Setter(Control.BackgroundProperty, ThemePalette.Live(AccentBlueBg)));
+                selected.Setters.Add(new Setter(Control.ForegroundProperty, ThemePalette.Live(AccentBlue)));
+                selected.Setters.Add(new Setter(Control.BorderBrushProperty, ThemePalette.Live(AccentBlue)));
                 selected.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
                 style.Triggers.Add(selected);
                 _segmentOptionStyle = style;

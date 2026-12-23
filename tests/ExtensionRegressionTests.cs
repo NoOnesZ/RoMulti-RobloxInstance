@@ -35,6 +35,10 @@ namespace RoMulti
             Run("AppUpdater validates PE header and extracts RoMulti.exe from release zip", TestAppUpdaterPeValidationAndZipExtract);
             Run("AppUpdater atomic rename-swap, rollback, and old exe cleanup", TestAppUpdaterAtomicSwapAndCleanupOld);
             Run("ExtensionManager hardens disabled PendingRestart, AssemblyResolve, UI-marshaled dispose, and failed uninstall", TestExtensionManagerHardening);
+            Run("A desktop card is saved and a damaged card file is kept", TestCardStore);
+            Run("Extension settings are copied to a card once", TestCardSettingsCopy);
+            Run("A read-only ExtensionManager never changes the installation", TestReadOnlyManager);
+            Run("An extension that runs on a card is off everywhere else", TestRunningOnCard);
             return _failures == 0 ? 0 : 1;
         }
 
@@ -60,7 +64,7 @@ namespace RoMulti
         private static void TestContractDefaults()
         {
             Assert(ExtensionApi.CurrentApiVersion == 1, "Expected CurrentApiVersion == 1");
-            Assert(Program.Version == "1.6.0", "Expected Program.Version == 1.6.0, got " + Program.Version);
+            Assert(Program.Version == "1.7.0", "Expected Program.Version == 1.7.0, got " + Program.Version);
 
             int pid;
             Assert(Program.TryParseWaitPidArg(new[] { "--wait-pid", "12345" }, out pid) && pid == 12345,
@@ -764,6 +768,187 @@ namespace BgFaultNs {
                     mgr.InstallOrUpdate(sb, out err);
                 mgr.NotifyAntiAfkInstanceFocused(1, () => true);
                 Assert(marshaledDisposes == 1, "Expected background fault Dispose to marshal via marshalToUi");
+            }
+        }
+
+        private static DesktopCard BackgroundCard()
+        {
+            return new DesktopCard { Id = DesktopCardStore.NewId(), Name = "Background", IsBackground = true, ExtensionIds = new List<string> { "fisch-macro" } };
+        }
+
+        private static void TestCardStore()
+        {
+            string root = Path.Combine(_workRoot, "cards-" + Guid.NewGuid().ToString("N"));
+            string problem;
+            Assert(DesktopCardStore.Load(root, out problem).Count == 0 && problem == null, "Expected no card and no problem on a new PC");
+
+            var card = BackgroundCard();
+            card.Name = "Akun utama \u00e9 \"x\"";
+            card.PoppedOut = true; card.KeepAwake = true; card.FirstStepsClosed = true;
+            Assert(DesktopCardStore.Save(root, new[] { card }), "Expected save to succeed");
+            Assert(DesktopCardStore.Save(root, new[] { card }), "Expected a second save to replace the file");
+            var back = DesktopCardStore.Load(root, out problem);
+            Assert(problem == null && back.Count == 1, "Expected one card back");
+            Assert(back[0].Id == card.Id && back[0].Name == card.Name && back[0].IsBackground && back[0].PoppedOut &&
+                back[0].KeepAwake && back[0].FirstStepsClosed && back[0].ExtensionIds.Single() == "fisch-macro",
+                "Expected every field back");
+
+            string file = Path.Combine(root, "cards.json");
+            using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Delete))
+                Assert(DesktopCardStore.Load(root, out problem).Count == 0 && problem != null, "Expected a problem while another program holds the file");
+            Assert(!DesktopCardStore.Save(root, new[] { BackgroundCard() }), "Expected no save over cards that were never read");
+            Assert(DesktopCardStore.Load(root, out problem).Count == 1 && problem == null, "Expected the old card to be still there");
+            Assert(DesktopCardStore.Save(root, new[] { card }), "Expected saving to work again after a good read");
+
+            foreach (string damaged in new[] { "[{\"Id\":", "null", "[null]", "[{\"Id\":\"..\\\\..\\\\evil\",\"Name\":\"x\"}]" })
+            {
+                foreach (string old in Directory.GetFiles(root, "cards.json.invalid-*")) File.Delete(old);
+                File.WriteAllText(file, damaged);
+                Assert(DesktopCardStore.Load(root, out problem).Count == 0 && !string.IsNullOrEmpty(problem), "Expected a problem for " + damaged);
+                Assert(Directory.GetFiles(root, "cards.json.invalid-*").Length == 1 && !File.Exists(file), "Expected the damaged file to be kept aside");
+            }
+
+            string id = DesktopCardStore.NewId();
+            Assert(id.Length == 32 && DesktopCardStore.IsValidId(id), "Expected a 32 character id");
+            Assert(DesktopCardStore.DataDir(root, id, "fisch-macro").StartsWith(root + "\\"), "Expected the data inside the card folder");
+            foreach (var bad in new[] { new[] { "..", "fisch-macro" }, new[] { id, "..\\x" }, new[] { null, "fisch-macro" }, new[] { id.Substring(1), "fisch-macro" } })
+            {
+                bool refused = false;
+                try { DesktopCardStore.DataDir(root, bad[0], bad[1]); }
+                catch (ArgumentException) { refused = true; }
+                Assert(refused, "Expected an invalid id to be refused");
+            }
+            Assert(ExtensionPolicy.TakesMouse("fisch-macro") && ExtensionPolicy.TakesMouse("FISCH-macro") && !ExtensionPolicy.TakesMouse("clover-event-watcher") && !ExtensionPolicy.TakesMouse(null),
+                "Expected only Fisch Macro to take the mouse");
+        }
+
+        private static void TestCardSettingsCopy()
+        {
+            string root = Path.Combine(_workRoot, "card-data-" + Guid.NewGuid().ToString("N"));
+            string extRoot = Path.Combine(_workRoot, "card-ext-" + Guid.NewGuid().ToString("N"));
+            string general = Path.Combine(extRoot, "fisch-macro", "data");
+            Directory.CreateDirectory(Path.Combine(general, "rods"));
+            string config = Path.Combine(general, "fischmacro-config.json");
+            File.WriteAllText(config, "{\"FishArea\":{\"X\":571,\"Y\":902},\"ShakeArea\":{\"X\":1},\"SelectedRodName\":\"Rod of the Depths\",\"Kp\":0.95,\"CustomRods\":[{\"Name\":\"a<b\"}]}", new UTF8Encoding(true));
+            File.WriteAllText(Path.Combine(general, "rods", "mine.txt"), "rod");
+            byte[] before = File.ReadAllBytes(config);
+
+            var card = BackgroundCard();
+            Assert(DesktopCardStore.CopySettingsOnce(extRoot, root, card, "fisch-macro") == null, "Expected the copy to succeed");
+            string target = DesktopCardStore.DataDir(root, card.Id, "fisch-macro");
+            string copied = File.ReadAllText(Path.Combine(target, "fischmacro-config.json"));
+            Assert(!copied.Contains("FishArea") && !copied.Contains("ShakeArea"), "Expected screen positions to be left out");
+            Assert(copied.Contains("Rod of the Depths") && copied.Contains("0.95") && copied.Contains("CustomRods"), "Expected the other settings to be kept: " + copied);
+            Assert(File.ReadAllText(Path.Combine(target, "rods", "mine.txt")) == "rod", "Expected sub folders to be copied");
+            Assert(before.SequenceEqual(File.ReadAllBytes(config)), "Expected the general settings to stay untouched");
+
+            File.WriteAllText(Path.Combine(target, "fischmacro-config.json"), "{\"FishArea\":{\"X\":7}}");
+            Assert(DesktopCardStore.CopySettingsOnce(extRoot, root, card, "fisch-macro") == null, "Expected the second call to succeed");
+            Assert(File.ReadAllText(Path.Combine(target, "fischmacro-config.json")).Contains("7"), "Expected settings made on the card to stay");
+
+            // An interrupted copy is started again.
+            var second = BackgroundCard();
+            string target2 = DesktopCardStore.DataDir(root, second.Id, "fisch-macro");
+            Directory.CreateDirectory(target2 + ".copying");
+            File.WriteAllText(Path.Combine(target2 + ".copying", "half.txt"), "half");
+            Assert(DesktopCardStore.CopySettingsOnce(extRoot, root, second, "fisch-macro") == null, "Expected the interrupted copy to be repeated");
+            Assert(File.Exists(Path.Combine(target2, "fischmacro-config.json")) && !File.Exists(Path.Combine(target2, "half.txt")) && !Directory.Exists(target2 + ".copying"),
+                "Expected a complete copy without leftovers");
+
+            // A normal card keeps the positions; an extension without settings gets an empty folder.
+            var normal = BackgroundCard();
+            normal.IsBackground = false;
+            DesktopCardStore.CopySettingsOnce(extRoot, root, normal, "fisch-macro");
+            Assert(File.ReadAllText(Path.Combine(DesktopCardStore.DataDir(root, normal.Id, "fisch-macro"), "fischmacro-config.json")).Contains("FishArea"), "Expected a normal card to keep positions");
+            Assert(DesktopCardStore.CopySettingsOnce(extRoot, root, normal, "clover-event-watcher") == null &&
+                Directory.Exists(DesktopCardStore.DataDir(root, normal.Id, "clover-event-watcher")), "Expected an empty folder without general settings");
+
+            using (new FileStream(config, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var third = BackgroundCard();
+                Assert(DesktopCardStore.CopySettingsOnce(extRoot, root, third, "fisch-macro") != null &&
+                    !Directory.Exists(DesktopCardStore.DataDir(root, third.Id, "fisch-macro")), "Expected an error and no half copy while the file is locked");
+            }
+
+            Assert(DesktopCardStore.DeleteCard(root, card.Id) == null && !Directory.Exists(Path.GetDirectoryName(target)), "Expected the card's data to be removed");
+            Assert(Directory.Exists(target2) && File.Exists(config), "Expected other cards and the general settings to stay");
+            Assert(DesktopCardStore.DeleteExtensionData(root, second.Id, "fisch-macro") == null && !Directory.Exists(target2), "Expected the data of one extension to be removed");
+        }
+
+        private static void TestReadOnlyManager()
+        {
+            string extRoot = Path.Combine(_workRoot, "mgr-ro-" + Guid.NewGuid().ToString("N"));
+            string cardData = Path.Combine(_workRoot, "ro-data-" + Guid.NewGuid().ToString("N"));
+            string err;
+            foreach (string id in new[] { "ro-one", "ro-two" })
+            {
+                string ns = id.Replace("-", "");
+                string zip = CompileTestAddonZip(id, "1.0.0", ns + ".dll", ns + ".Ext", BuildGoodAddonSource(ns, "Ext", id, "1.0.0", "state.txt"));
+                using (var staged = ExtensionInstaller.StageZipFile(zip, "x.zip", null, out err))
+                    ExtensionInstaller.CommitStagedPackage(extRoot, staged, true, out err);
+            }
+            string registry = Path.Combine(extRoot, "installed.json");
+            byte[] before = File.ReadAllBytes(registry);
+
+            var options = new ExtensionManagerOptions
+            {
+                ReadOnly = true,
+                DataDirFor = id => Path.Combine(cardData, id),
+                EnabledFor = id => id == "ro-one"
+            };
+            using (var mgr = new ExtensionManager(extRoot, (rec, dataDir) => new FakeHost { ExtensionDataDir = dataDir }, (l, m) => { }, null, options))
+            {
+                mgr.LoadInstalledRegistry();
+                mgr.InitializeAllEnabled();
+                Assert(mgr.Find("ro-one").Status == ExtensionRuntimeStatus.Active && mgr.Find("ro-two").Status == ExtensionRuntimeStatus.Disabled,
+                    "Expected only the card's extension to run, although all are enabled in general");
+                Assert(File.Exists(Path.Combine(cardData, "ro-one", "state.txt")) && !File.Exists(Path.Combine(extRoot, "ro-one", "data", "state.txt")),
+                    "Expected the extension to use the card's folder");
+                Assert(mgr.SetEnabled("ro-two", true, out err) && mgr.Find("ro-two").Status == ExtensionRuntimeStatus.Active, "Expected a tick to start the extension: " + err);
+                Assert(mgr.SetEnabled("ro-one", false, out err) && mgr.Find("ro-one").Status == ExtensionRuntimeStatus.Disabled, "Expected an untick to stop the extension");
+                Assert(!mgr.Uninstall("ro-one", out err) && err != null && Directory.Exists(Path.Combine(extRoot, "ro-one")), "Expected uninstall to be refused");
+                using (var staged = ExtensionInstaller.StageZipFile(CompileTestAddonZip("ro-new", "1.0.0", "RoNew.dll", "RoNew.Ext",
+                    BuildGoodAddonSource("RoNew", "Ext", "ro-new", "1.0.0", "state.txt")), "n.zip", null, out err))
+                    Assert(mgr.InstallOrUpdate(staged, out err) == null && err != null && !Directory.Exists(Path.Combine(extRoot, "ro-new")), "Expected install to be refused");
+            }
+            Assert(before.SequenceEqual(File.ReadAllBytes(registry)), "Expected installed.json to be byte-identical");
+        }
+
+        private static void TestRunningOnCard()
+        {
+            string extRoot = Path.Combine(_workRoot, "mgr-card-" + Guid.NewGuid().ToString("N"));
+            string zip = CompileTestAddonZip("one-place", "1.0.0", "OnePlace.dll", "OnePlace.Ext", BuildGoodAddonSource("OnePlace", "Ext", "one-place", "1.0.0", "state.txt"));
+            string zip2 = CompileTestAddonZip("one-place", "1.1.0", "OnePlace.dll", "OnePlace.Ext", BuildGoodAddonSource("OnePlace", "Ext", "one-place", "1.1.0", "state.txt"));
+            using (var mgr = new ExtensionManager(extRoot, (rec, dataDir) => new FakeHost { ExtensionDataDir = dataDir }, (l, m) => { }))
+            {
+                string err;
+                using (var staged = ExtensionInstaller.StageZipFile(zip, "a.zip", null, out err)) mgr.InstallOrUpdate(staged, out err);
+                string marker = Path.Combine(extRoot, "one-place", "data", "state.txt");
+
+                mgr.SetRunningOnCard("one-place", "Background");
+                var entry = mgr.Find("one-place");
+                Assert(entry.Status == ExtensionRuntimeStatus.RunningOnCard && entry.CardName == "Background" && entry.Instance == null, "Expected the general copy to stop");
+                Assert(File.ReadAllText(marker).EndsWith("|disposed"), "Expected the general copy to be disposed");
+                Assert(entry.Record.Enabled && ExtensionInstaller.LoadRegistry(extRoot).Single().Enabled, "Expected the user's own On setting to stay");
+                mgr.InitializeAllEnabled();
+                Assert(entry.Instance == null, "Expected it not to start again by itself");
+                Assert(mgr.SetEnabled("one-place", true, out err) && entry.Instance == null && entry.Status == ExtensionRuntimeStatus.RunningOnCard, "Expected On not to start a second copy");
+                mgr.LoadInstalledRegistry();
+                mgr.InitializeAllEnabled();
+                Assert(mgr.Find("one-place").Status == ExtensionRuntimeStatus.RunningOnCard, "Expected a reload to keep it on the card");
+
+                mgr.SetRunningOnCard("one-place", null);
+                Assert(mgr.Find("one-place").Status == ExtensionRuntimeStatus.Active, "Expected the general copy to come back");
+                mgr.SetRunningOnCard("one-place", "Background");
+                Assert(mgr.SetEnabled("one-place", false, out err), "Expected Off to work while it is on the card");
+                mgr.SetRunningOnCard("one-place", null);
+                Assert(mgr.Find("one-place").Status == ExtensionRuntimeStatus.Disabled, "Expected Off to be respected afterwards");
+                mgr.SetEnabled("one-place", true, out err);
+                mgr.SetRunningOnCard("one-place", "Background");
+                using (var staged = ExtensionInstaller.StageZipFile(zip2, "b.zip", null, out err)) mgr.InstallOrUpdate(staged, out err);
+                Assert(mgr.Find("one-place").Status == ExtensionRuntimeStatus.RunningOnCard && mgr.HasAnyPendingRestart, "Expected an update to wait for a restart and not to start a copy");
+                mgr.SetRunningOnCard("one-place", null);
+                Assert(mgr.Find("one-place").Status == ExtensionRuntimeStatus.PendingRestart, "Expected the update to need a restart afterwards");
             }
         }
     }

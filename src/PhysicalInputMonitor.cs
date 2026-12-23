@@ -25,8 +25,11 @@ namespace RoMulti
         private volatile bool _active;
         private int _disposed;
 
-        public PhysicalInputMonitor()
+        private readonly Action<bool> _onInput; // argument: sent by a program (a macro), not by the user
+
+        public PhysicalInputMonitor(Action<bool> onInput = null)
         {
+            _onInput = onInput;
             _thread = new Thread(RunMessageLoop)
             {
                 IsBackground = true,
@@ -102,6 +105,7 @@ namespace RoMulti
                     int flags = Marshal.ReadInt32(data, flagsOffset);
                     if (ShouldTreatAsPhysicalEvent(code, message.ToInt32(), flags, injectedMask, isKeyboard))
                         _active = true;
+                    if (_onInput != null) _onInput((flags & injectedMask) != 0);
                 }
             }
             catch { }
