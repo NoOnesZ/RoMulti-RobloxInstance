@@ -7,7 +7,7 @@ tags:
   - fisch
   - wpf
 updated: 2026-12-24
-version: 1.0.14
+version: 1.1.0
 repo: https://github.com/NoOnesZ/FischMacro
 path: D:\Roblox\FischMacro
 ---
@@ -19,7 +19,7 @@ Branch of [[06 - Macros Hub]].
 Related research: [[Background Fishing]] (background run in a second Windows session, design approved).
 
 > [!INFO] Summary
-> Automated fishing macro for Roblox **Fisch** (Windows x64 WPF, `.NET Framework 4.8`, C# 5) running purely externally (pixel capture + 0ms Win32 `SendInput`, **zero injection**). Runs as a standalone app (`FischMacro.exe`) or installs directly from GitHub as a RoMulti extension (`FischMacro-Extension-1.0.14.zip` local build; latest pushed GitHub release is still `v1.0.13` pending owner live PC test of `v1.0.14`). Also includes a native Android 8–15 Auto-Reel port (`android/`, latest `android-v1.0.2`, signed R8 APK `103.4 KB` at `v1.0.13` parity).
+> Automated fishing macro for Roblox **Fisch** (Windows x64 WPF, `.NET Framework 4.8`, C# 5) running purely externally (pixel capture + 0ms Win32 `SendInput`, **zero injection**). Runs as a standalone app (`FischMacro.exe`) or installs directly from GitHub as a RoMulti extension (`FischMacro-Extension-1.1.0.zip`, released as `v1.1.0`). Also includes a native Android 8–15 Auto-Reel port (`android/`, latest `android-v1.0.2`, signed R8 APK `103.4 KB` at `v1.0.13` parity).
 
 ## Identity & Build Artifacts
 
@@ -28,17 +28,17 @@ Related research: [[Background Fishing]] (background run in a second Windows ses
 | **Extension ID** | `fisch-macro` (`apiVersion: 1`) |
 | **Entry Assembly** | `FischMacro.dll` (`FischMacro.FischExtension`) |
 | **Project Path** | `D:\Roblox\FischMacro` |
-| **GitHub Repo** | `https://github.com/NoOnesZ/FischMacro` (pushed: `v1.0.13` PC Latest, `android-v1.0.2` Android, `v1.0.9` baseline — commit `5111213`) |
-| **Release Status** | **Local PC `v1.0.14` Built & Offline-Verified (2026-12-23)** — awaiting owner live Roblox test on Halibut Harpoon, Stellarwave Melody, and calibrated Custom UIs before GitHub commit/push & Android port |
+| **GitHub Repo** | `https://github.com/NoOnesZ/FischMacro` (pushed: `v1.1.0` PC Latest, `v1.0.14`, `android-v1.0.2` Android) |
+| **Release Status** | **PC `v1.1.0` committed and released on GitHub (2026-12-24).** The owner tried Ultra Fast Catch in the live game and it works well. Still not tested live: Halibut Harpoon, Stellarwave Melody and the calibrated Custom UIs |
 | **Standalone App** | `D:\Roblox\FischMacro\build\FischMacro.exe` |
 | **RoMulti Extension DLL** | `D:\Roblox\FischMacro\build\FischMacro.dll` |
-| **RoMulti Extension ZIP** | `D:\Roblox\FischMacro\build\FischMacro-Extension-1.0.14.zip` |
+| **RoMulti Extension ZIP** | `D:\Roblox\FischMacro\build\FischMacro-Extension-1.1.0.zip` |
 | **Android Release APK** | `D:\Roblox\FischMacro\build\FischMacro-Android-1.0.2.apk` (`103.4 KB`, signed R8, `v1.0.13` parity, 15/15 `FischMobileChecks`) |
-| **Protected Baseline ZIP** | `D:\Roblox\FischMacro\build\FischMacro-Extension-1.0.9.zip` (**never modify or delete**) |
+| **1.0.9 baseline** | Git tags `v1.0.9` and `baseline-v1.0.9`. The local zip was removed at the owner's request on 2026-12-24 |
 | **Shared Catalog JSON** | `D:\Roblox\FischMacro\data\rod_catalog.json` (`55.6 KB`) |
 | **User Local Config** | `D:\Roblox\FischMacro\build\fischmacro-config.json` (**never overwrite during testing**) |
-| **Build & Test Status** | 2026-12-24: `FischMacroTests` **62 passed, 0 failed, 2 skipped** (the two wiki picture tests lack their local fixture files). `video_regression.py` was **not run** on the 2026-12-24 changes. Earlier run (before 2026-12-24): 100% PASS, 0 regressions. |
-| **Build of 2026-12-24** | `D:\Roblox\FischMacro\build\` now holds the fixed build (`FischMacro.exe` 400.5 KB, `FischMacro.dll` 403.0 KB, zip 156.8 KB). `build\perbaikan-bar\` is the earlier trial copy with the same fixes. |
+| **Build & Test Status** | 2026-12-24 (1.1.0): `FischMacroTests` **72 passed, 0 failed, 2 skipped** (the two wiki picture tests lack their local fixture files). `video_regression.py` was **not run** on the 2026-12-24 changes. Earlier run (before 2026-12-24): 100% PASS, 0 regressions. |
+| **Build of 2026-12-24** | `D:\Roblox\FischMacro\build\` now holds 1.1.0 (`FischMacro.exe` 408.5 KB, `FischMacro.dll` 410.5 KB, zip 159.8 KB). `build\sebelum-1.1.0\` holds the 1.0.14 build and settings. The trial copies were removed on 2026-12-24. |
 
 ## Source Layout (`D:\Roblox\FischMacro\src\`)
 
@@ -56,7 +56,7 @@ Related research: [[Background Fishing]] (background run in a second Windows ses
 | `BarImageAnalyzer.cs` | Color Lab screenshot & Burst · Auto analyzer: unquantized median RGB extraction, solid & hollow dual-edge bar detection, full-height + protrusion Fish Line detection, and live normal + 45% dimmed verification. |
 | `RodOcrDetector.cs` | WinRT OCR on Roblox hotbar to detect equipped rod name and map it to the Custom UI catalog or `Default UI`. |
 | `RodCatalog.cs` & `RodCatalogData.cs` | Catalog of `Default UI` + 80+ Fischipedia Custom UI rods/skins (calibrated true colors across 48 wiki UIs + `Nevermoor`, `Flak Krakenling`, `Pinion's Aria`, `UseContrastFallback = true` across placeholder rods) + JSON exporter (`data/rod_catalog.json`) & fuzzy OCR matchers. |
-| `MacroConfig.cs` | JSON persistence (`ConfigVersion = 8`, `AppVersion = "1.0.14"`, `EnableRodGimmicks = true`, `AutoFindBoxOnStart = false` default OFF, `EnableShakeBox = true`, `FirstRunSetupCompleted = false` on fresh downloads with `v6 -> v7 -> v8` auto-migration), safety invariant sanitization (`PdClamp > Deadzone`, factory defaults `MinTargetLinePixelsToStart = 6`, `MinBoxPixelsToStart = 28`, `BoundaryMarginFactor = 0.50`), and Custom UI visibility filter. |
+| `MacroConfig.cs` | JSON persistence (`ConfigVersion = 8`, `AppVersion = "1.1.0"`, `EnableRodGimmicks = true`, `AutoFindBoxOnStart = false` default OFF, `EnableShakeBox = true`, `FirstRunSetupCompleted = false` on fresh downloads with `v6 -> v7 -> v8` auto-migration), safety invariant sanitization (`PdClamp > Deadzone`, factory defaults `MinTargetLinePixelsToStart = 6`, `MinBoxPixelsToStart = 28`, `BoundaryMarginFactor = 0.50`), and Custom UI visibility filter. |
 | `NativeMethods.cs` | Win32 screen capture, DPI-aware cursor/screen metrics, and 0ms `SendInput` P/Invoke. |
 | `BarLocator.cs` | Finds the tilted, shifted fishing bar in a wider area (Default UI only). |
 | `CustomBarCheck.cs` | Refuses letters and scenery before a fight starts (Custom UI). |
@@ -100,8 +100,8 @@ Related research: [[Background Fishing]] (background run in a second Windows ses
 - **Honest Untested Scope (`v1.0.14`):**
   - Live in-game Roblox verification on Halibut Harpoon `!` timing, Stellarwave Melody Zodiac clicks at live resolution/ping, and non-wiki placeholder rods has not been run yet — pending owner live PC test before GitHub commit/push or Android porting. Dedicated rhythm/ring modes for **Tranquility Rod** (4-lane D/F/J/K) and **Pinion's Aria** (QTE ring) remain future follow-ups after `v1.0.14` PC acceptance.
 
-## Fixes of 2026-12-24 (local, on top of 1.0.14)
-Not committed. Version number still 1.0.14.
+## Fixes of 2026-12-24 (part of 1.0.14)
+Committed by the owner in `cf1faa9`.
 
 **Why the bar was lost**
 - Fisch tilts the bar 1-3 degrees, shakes it about 20 px and slides it in from below.
@@ -126,6 +126,44 @@ Not committed. Version number still 1.0.14.
 - `build.ps1` runs the tests before it packages; files in `build\` are replaced only when all pass.
 - `RunLoop` (926 lines) is split into 24 steps in `src/MacroRun.cs`. All Windows calls go through `src/GameIo.cs` (`IGameIo`), so `tests/PretendGame.cs` can play whole fishing sessions without Roblox and without real clicks. 30 recorded sessions were identical before and after the split. `FischMacroTests.exe "Custom UI"` runs only the tests with that text in the name.
 
+## Rod Safeguard, Hotbar Watch & Ultra Fast Catch (2026-12-24, version 1.1.0)
+- **Status:** version `v1.1.0`, committed and released on GitHub. The owner tried Ultra Fast Catch in the live game: it works well. The rod fix over a long AFK session and the Olympian Devil are not confirmed live. The build from before is in `build\sebelum-1.1.0\`.
+
+**Bug: the macro put the rod away itself**
+- The slot key is a toggle in Roblox. Rod Safeguard pressed Slot 1 once after 2 casts without a bite, without knowing whether the rod was in the hand.
+- Log evidence: in one episode the press was followed by two failed casts, and the second press by a catch at once.
+- After 6 failed casts the wait grows to 60 s, which looks like the macro standing still.
+
+**Discovery: the hotbar hides during a cast and a fight**
+- Fisch hides the hotbar while a cast is charged (mouse held) and during the whole fight, and shows it again as soon as the fight is over.
+- Measured on 1,230 pictures and 7 recorded casts with 3 rods: at least 56 % of sample points match while shown, at most 52 % while hidden.
+
+**Fix (`src/HotbarWatch.cs`, used in `src/MacroRun.cs`)**
+- The hotbar picture is learned from the first cast.
+- If the hotbar stays visible while the click is held, the game did not take the cast. The slot key is pressed only after two such casts in a row.
+- If the hotbar cannot be read, the old rule applies.
+- A fight only ends when the hotbar is back. Before, a bar unreadable for 0.22 s ended the fight, and the next cast could go into the running fight.
+- While the bar is hidden: hold it at the fish's last place, for at most 6 s.
+- The 90 s catch limit no longer stops a fight while the hotbar is hidden (hard limit 10 minutes). Slowed fish take over two minutes.
+
+**New setting: "Ultra Fast Catch"** (Quick Fish, Step 2, off by default)
+- Casts as soon as the hotbar is back, and holds only 0.1 s after the game took the cast. This includes the first cast after Start.
+- It sets the cast hold and Auto-Reel itself: Cast Power and Shake Mode are locked while it is on, and come back unchanged when it is turned off.
+- The switch saves at once. In the first version it was in Advanced and only worked after pressing Save there.
+- In the pretend game the gap from the end of a fight to the next cast went from 2.62 s to 0.54 s.
+- After 3 short casts in a row without a bite it goes back to the normal cast until the next Start.
+
+**Log**
+- Now says caught / probably caught / lost, the bar length as % of the track, and how long the bar was hidden.
+
+**Olympian Devil**
+- The default bar changes colour: pink, magenta, green, blue, brown, dim.
+- 13 of 14 drawn states with measured colours are read correctly. A purple warning column across the bar cuts the measured length.
+- Attacks show a purple column first, then a beam at the same place. The macro does not dodge attacks.
+
+**Not verified**
+- How the companions Smudge (purple fish marker), Terroscuttler (second marker) and Little Meg (slower bar) affect reading. These come from the wiki only.
+
 ## FischMacro-Specific Pitfalls & Hard Constraints
 - **The fishing bar is not at a fixed place:** never read it from one fixed strip, and never save its place from a single sight.
 - **White bait text stands right behind the bar's place:** a colour match alone is not a bar.
@@ -134,14 +172,14 @@ Not committed. Version number still 1.0.14.
 - **NEVER drop `bgCount` below `35%`** for normal-width bars — dark avatar/rock shadows behind Roblox's semi-transparent track collapse the entire track into one slab.
 - **NEVER use single-edge `hiLuma <= 102` dark-bar inversion** — inverts real dimmed white `Default UI` bars resting at the left wall in dark biomes so the macro releases LMB forever.
 - **Strict C# 5 + Zero Warnings:** `build.ps1` compiles with `/warn:4 /warnaserror` using `.NET Framework 4.x` `csc.exe`.
-- **Process & Protected Files Safety:** Always check `Get-Process -Name FischMacro` before building (never kill user processes without permission); never modify or delete `build\FischMacro-Extension-1.0.9.zip` or `build\fischmacro-config.json`.
+- **Process & Protected Files Safety:** Always check `Get-Process -Name FischMacro` before building (never kill user processes without permission); never modify or delete `build\fischmacro-config.json`.
 
 ## Open Issue: Lost Fish When the Bar Changes Colour
 - **Seen 2026-12-23, version 1.0.13.** The fish left the bar on the right. The white bar then turned see-through green, yellow and red, with green claws over it. It stayed at the far left until the fish was gone, about 11 seconds. The catch streak ended.
 - **Likely cause, not tested:** the macro looks for a white bar only.
 - Useful for the owner's fish bar auto-detection.
 - One such loss in 630 seconds of hidden fishing (see [[Background Fishing]] section L).
-- Example picture (local file, not in the vault): `D:\Roblox\ChildSessionProbe\lab\bar-ikan-lepas.png`
+- Example picture (local file, not in the vault): removed with the old test folder on 2026-12-24
 - **Update 2026-12-24:** tilting and shaking was the measured main cause of lost bars and is fixed. Whether this colour change case is fixed too is not tested live.
 
 ## Build & Verification
@@ -151,7 +189,7 @@ powershell -ExecutionPolicy Bypass -File 'D:\Roblox\FischMacro\build.ps1'
 Generated outputs:
 - `D:\Roblox\FischMacro\build\FischMacro.exe`
 - `D:\Roblox\FischMacro\build\FischMacro.dll`
-- `D:\Roblox\FischMacro\build\FischMacro-Extension-1.0.14.zip`
+- `D:\Roblox\FischMacro\build\FischMacro-Extension-1.1.0.zip`
 - `D:\Roblox\FischMacro\build\FischMacro-Android-1.0.2.apk` (`103.4 KB`, `v1.0.13` parity)
 - `D:\Roblox\FischMacro\data\rod_catalog.json` (`55.6 KB`)
 - Verified for the owner's 1.0.14 build of 2026-12-23 (the numbers of 2026-12-24 are in the table at the top): `FischMacroTests` **55/55 PASS (0 failed, 0 skipped)** + `video_regression.py` (Onirifalx `432/432` & `388/388`, phantom `0/120`; Astraeus `458/458` & `280/281`, phantom `0/184` & `0/959` — **100% PASS**) + real 1080p `BoxAutoFinder` (Onirifalx/Astraeus/Default exact snap, Idle `0` false positives) + Halibut `!` (`22/22`) + Stellarwave Zodiac (`64/64`).

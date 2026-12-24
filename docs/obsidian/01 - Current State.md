@@ -5,8 +5,8 @@ tags:
   - current-state
   - status
 updated: 2026-12-24
-version_released: 1.6.0
-version_working: 1.6.0
+version_released: 1.7.0
+version_working: 1.7.0
 ---
 
 # Current State — RoMulti
@@ -17,8 +17,8 @@ Back to [[00 - RoMulti Home]].
 
 - **Repo Path:** `D:\Roblox\Romulti\RoMulti` (branch `main`)
 - **Event Watchers Hub:** [[05 - Event Watchers Hub]] — active: `CloverEventWatcher` (`D:\Roblox\Romulti\CloverEventWatcher`, `v1.6.0` on `NoOnesZ/Clover-Retribution-Event-Watcher`)
-- **Macros Hub:** [[06 - Macros Hub]] — active: `FischMacro` (`D:\Roblox\FischMacro`, local changes on top of `1.0.14`, not committed, version number still `1.0.14`; built into `D:\Roblox\FischMacro\build\` on 2026-12-24; tests 62 passed, 0 failed, 2 skipped on 2026-12-24)
-- **Latest GitHub Release:** **`v1.6.0`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.6.0
+- **Macros Hub:** [[06 - Macros Hub]] — active: `FischMacro` (`D:\Roblox\FischMacro`, `v1.1.0` committed and released on GitHub 2026-12-24; tests 72 passed, 0 failed, 2 skipped)
+- **Latest GitHub Release:** **`v1.7.0`** — https://github.com/NoOnesZ/RoMulti-RobloxInstance/releases/tag/v1.7.0
 - **Working Tree (2026-12-24):** `v1.6.0` plus uncommitted work (Desktops tab, background desktop, sticky docking; see [[Background Fishing]] section M). The `v1.6.0` release has: dedicated **`Boost ▾`** top-bar popover separated from `Settings ▾`, Main Target FPS Cap (`Auto / 60 / 120 / 144 / 165 / 240 / 360` FPS via `GlobalBasicSettings_13.xml` `FramerateCap`), Windows Best Performance Power Overlay fallback for Modern Standby laptops, hidden Windows `PERFBOOSTMODE` CPU Turbo Boost picker (`Auto / Aggressive / Cool AFK`), and pure C# zero-DLL `GpuBoostEngine` for NVIDIA NVAPI DRS per-app `RobloxPlayerBeta.exe` profiles & AMD ADLX live Radeon Anti-Lag + Boost (all crash-guarded via `--cpu-cap-guard` and audited for zero race/restore bugs).
 - **Local Verification:** `RoMulti/test.ps1` **99/99 PASS** (including live read-only `PowerReadACValueIndex` + live read-only `nvapi64.dll` DRS probe on RTX 3050 host), `/warn:4 /warnaserror` **0 warnings**, worst-case `MinWidth = 1040px` Top-Bar LayoutCheck **PASS** (`+17px` slack), and real `build/RoMulti.exe` (`1.6.0`) launch smoke test **PASS** (0 crash events).
 

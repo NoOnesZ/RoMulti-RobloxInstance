@@ -83,7 +83,7 @@ Branch of [[06 - Macros Hub]].
 - Test with a spare account.
 
 ## G. Child Session Probe Results (2026-12-23, measured on this PC)
-Throwaway probe in `D:\Roblox\ChildSessionProbe` (`Probe.cs`, `setelan-sementara.ps1`), official API only, no system file changes.
+Throwaway probe in `D:\Roblox\ChildSessionProbe` (test folder and recordings removed on 2026-12-24 after the tests were done; `Probe.cs`, `setelan-sementara.ps1`), official API only, no system file changes.
 - **Works on Windows 11 Home build 26300.** `WTSEnableChildSessions` + `fDenyTSConnections=0` + `TermService` started, then the RDP ActiveX control (`MsRdpClient10`) with `Server=localhost`, `ConnectToChildSession=true`, CredSSP on. No sign out was needed. No listener on TCP 3389 was seen.
 - **Input is isolated:** `SendInput` clicks with a ~150 ms hold worked inside session 2 and 0 injected mouse events reached the main desktop.
 - **Screen capture works** while the viewer is visible, off-screen, hidden, or hidden then minimized. Minimizing it while the view is visible breaks capture (see section J). About 32-34 captures per second with the probe's slow capture code; FischMacro targets 90, so tracking quality at this rate is untested.
