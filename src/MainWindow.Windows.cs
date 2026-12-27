@@ -14,18 +14,6 @@ namespace RoMulti
 {
     public sealed partial class MainWindow
     {
-        private static readonly Geometry MutedSpeakerGeometry = CreateFrozenGeometry(
-            "M 2,6 L 5,6 L 9,2.5 L 9,13.5 L 5,10 L 2,10 Z M 11.5,5.5 L 15,10.5 M 15,5.5 L 11.5,10.5");
-        private static readonly Geometry UnmutedSpeakerGeometry = CreateFrozenGeometry(
-            "M 2,6 L 5,6 L 9,2.5 L 9,13.5 L 5,10 L 2,10 Z M 11.5,5.5 C 13,6.8 13,9.2 11.5,10.5 M 13.5,3.5 C 16,6 16,10 13.5,12.5");
-
-        private static Geometry CreateFrozenGeometry(string pathData)
-        {
-            var g = Geometry.Parse(pathData);
-            if (g.CanFreeze) g.Freeze();
-            return g;
-        }
-
         private const string AfkWindowSizeSetting = "AfkWindowSize";
         private AfkWindowSize _afkWindowSize = ReadAfkWindowSize();
         private string _mainRestoreMode = NormalizeMainRestoreMode(ReadStringSetting("MainWindowRestoreMode", "Normal"));
@@ -99,7 +87,6 @@ namespace RoMulti
             public TextBlock ThumbPlaceholder;
             public TextBlock MetaText;
             public Button MuteButton;
-            public System.Windows.Shapes.Path MuteIcon;
             public IntPtr Thumbnail;
             public ThumbnailPlacement LastPlacement;
         }
@@ -240,7 +227,7 @@ namespace RoMulti
             var headerLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             headerLeft.Children.Add(new TextBlock
             {
-                Text = "Other Roblox windows",
+                Text = "Roblox windows",
                 FontSize = 13.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimary,
@@ -264,7 +251,7 @@ namespace RoMulti
             countPill.Child = _sidebarCountText;
             headerLeft.Children.Add(countPill);
 
-            var restoreAllBtn = CreateButton("Wake All", BgElevated, TextSecondary, BorderSubtle);
+            var restoreAllBtn = CreateQuietButton("Wake All", null, TextSecondary);
             restoreAllBtn.Padding = new Thickness(9, 3, 9, 3);
             restoreAllBtn.FontSize = 11.5;
             restoreAllBtn.ToolTip = "Restore minimized Roblox windows behind RoMulti so all live previews stay active";
@@ -331,10 +318,10 @@ namespace RoMulti
             stageGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             // Stage Toolbar
-            var stageInfo = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var stageInfo = new DockPanel { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
             _stageStateText = new TextBlock
             {
-                Text = "STAGE READY",
+                Text = "Ready",
                 FontSize = 10.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextSecondary
@@ -365,7 +352,7 @@ namespace RoMulti
 
             _stageActionsPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            var stageControlBtn = CreateButton("Control", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue);
+            var stageControlBtn = CreateButton("Control", Icons.Games, ActionBlue, System.Windows.Media.Brushes.White, ActionBlue);
             stageControlBtn.FontWeight = FontWeights.SemiBold;
             stageControlBtn.Margin = new Thickness(0, 0, 6, 0);
             stageControlBtn.ToolTip = "Focus this docked Roblox window so keyboard (WASD) and mouse control it live";
@@ -381,7 +368,7 @@ namespace RoMulti
             };
             _stageActionsPanel.Children.Add(_stageRoleBtn);
 
-            var stageRenameBtn = CreateButton("Rename", BgElevated, TextPrimary, BorderSubtle);
+            var stageRenameBtn = CreateButton("Rename", Icons.Rename, BgElevated, TextPrimary, BorderSubtle);
             stageRenameBtn.Margin = new Thickness(0, 0, 6, 0);
             stageRenameBtn.ToolTip = "Rename this Roblox account";
             stageRenameBtn.Click += (s, e) =>
@@ -390,19 +377,19 @@ namespace RoMulti
             };
             _stageActionsPanel.Children.Add(stageRenameBtn);
 
-            _stagePopOutBtn = CreateButton("Pop Out", BgElevated, TextPrimary, BorderSubtle);
+            _stagePopOutBtn = CreateButton("Pop Out", Icons.PopOut, BgElevated, TextPrimary, BorderSubtle);
             _stagePopOutBtn.Margin = new Thickness(0, 0, 6, 0);
             _stagePopOutBtn.ToolTip = "Undock and jump to this Roblox window on your desktop";
             _stagePopOutBtn.Click += (s, e) => PopOutDockedStage();
             _stageActionsPanel.Children.Add(_stagePopOutBtn);
 
-            var stageReleaseBtn = CreateButton("Release", StatusAmberBg, StatusAmber, StatusAmber);
+            var stageReleaseBtn = CreateButton("Release", BgElevated, TextPrimary, BorderSubtle);
             stageReleaseBtn.Margin = new Thickness(0, 0, 6, 0);
             stageReleaseBtn.ToolTip = "Undock and restore this Roblox window to its original desktop position";
             stageReleaseBtn.Click += (s, e) => ReleaseDockedStage(restoreBounds: true);
             _stageActionsPanel.Children.Add(stageReleaseBtn);
 
-            var stageCloseBtn = CreateButton("Close", StatusRedBg, StatusRed, StatusRed);
+            var stageCloseBtn = CreateQuietButton("Close", Icons.Close, StatusRed);
             stageCloseBtn.ToolTip = "Close / kill this Roblox instance (hold Shift to skip confirmation)";
             stageCloseBtn.Click += (s, e) =>
             {
@@ -433,24 +420,11 @@ namespace RoMulti
                 Height = 54,
                 CornerRadius = new CornerRadius(15),
                 Background = AccentBlueBg,
-                BorderBrush = AccentBlue,
-                BorderThickness = new Thickness(1),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 0, 0, 14),
-                Child = new System.Windows.Shapes.Path
-                {
-                    Data = Geometry.Parse("M 4,6 C 4,4.9 4.9,4 6,4 L 22,4 C 23.1,4 24,4.9 24,6 L 24,18 C 24,19.1 23.1,20 22,20 L 6,20 C 4.9,20 4,19.1 4,18 Z M 4,9 L 24,9 M 12,12 L 17,14.5 L 12,17 Z"),
-                    Stroke = AccentBlue,
-                    StrokeThickness = 1.6,
-                    StrokeLineJoin = PenLineJoin.Round,
-                    Fill = Brushes.Transparent,
-                    Width = 28,
-                    Height = 24,
-                    Stretch = Stretch.Uniform,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
+                Child = Icons.Line(Icons.Desktops, AccentBlue)
             };
+            ((FrameworkElement)heroIcon.Child).LayoutTransform = new ScaleTransform(1.7, 1.7);
             _stageEmptyOverlay.Children.Add(heroIcon);
 
             _stageEmptyOverlay.Children.Add(new TextBlock
@@ -473,7 +447,7 @@ namespace RoMulti
             };
             _stageEmptyOverlay.Children.Add(_stageEmptySub);
 
-            _stageEmptyLaunchBtn = CreateButton("+ Launch Roblox", ActionBlue, Brushes.White, ActionBlue, primary: true);
+            _stageEmptyLaunchBtn = CreateButton("Launch Roblox", Icons.Plus, ActionBlue, Brushes.White, ActionBlue, primary: true);
             _stageEmptyLaunchBtn.HorizontalAlignment = HorizontalAlignment.Center;
             _stageEmptyLaunchBtn.Padding = new Thickness(18, 8, 18, 8);
             _stageEmptyLaunchBtn.Click += (s, e) =>
@@ -591,7 +565,8 @@ namespace RoMulti
                         : instance.Label + " · #" + windowIndex;
 
                     tile.NameText.Text = tile.Label;
-                    tile.MetaText.Text = string.Format("{0} · {1} · {2:0}%", window.DisplaySize, instance.MemoryDisplay, instance.CpuPercent);
+                    tile.MetaText.Text = string.Format("{0} · CPU {1:0}%", instance.MemoryDisplay, instance.CpuPercent);
+                    tile.MetaText.ToolTip = "Window size " + window.DisplaySize;
 
                     UpdateTileVisualState(tile);
                     EnsureTileThumbnail(tile);
@@ -637,8 +612,8 @@ namespace RoMulti
 
             tile.RoleBadgeText = new TextBlock
             {
-                FontSize = 9.5,
-                FontWeight = FontWeights.Bold
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold
             };
             tile.RoleBadge = new Border
             {
@@ -684,7 +659,6 @@ namespace RoMulti
 
             tile.MetaText = new TextBlock
             {
-                FontFamily = MonoFont,
                 FontSize = 11,
                 Foreground = TextSecondary,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -695,21 +669,7 @@ namespace RoMulti
 
             var cardActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            tile.MuteIcon = new System.Windows.Shapes.Path
-            {
-                Width = 11,
-                Height = 11,
-                Stretch = Stretch.Uniform,
-                StrokeThickness = 1.5,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                StrokeLineJoin = PenLineJoin.Round,
-                Fill = Brushes.Transparent
-            };
-            tile.MuteButton = CreateButton("", BgCanvas, TextSecondary, BorderSubtle);
-            tile.MuteButton.Content = tile.MuteIcon;
-            tile.MuteButton.Padding = new Thickness(5, 2, 5, 2);
-            tile.MuteButton.Margin = new Thickness(0, 0, 4, 0);
+            tile.MuteButton = _palette.CreateIconButton(Icons.Sound, "Mute this account");
             tile.MuteButton.Click += (s, e) =>
             {
                 e.Handled = true;
@@ -717,11 +677,7 @@ namespace RoMulti
             };
             cardActions.Children.Add(tile.MuteButton);
 
-            var popOutButton = CreateButton("↗", BgCanvas, TextSecondary, BorderSubtle);
-            popOutButton.Padding = new Thickness(6, 1, 6, 1);
-            popOutButton.Margin = new Thickness(0, 0, 4, 0);
-            popOutButton.FontSize = 11;
-            popOutButton.ToolTip = "Show this Roblox window on your desktop, outside RoMulti";
+            Button popOutButton = _palette.CreateIconButton(Icons.PopOut, "Show this Roblox window on your desktop, outside RoMulti");
             popOutButton.Click += (s, e) =>
             {
                 e.Handled = true;
@@ -729,11 +685,7 @@ namespace RoMulti
             };
             cardActions.Children.Add(popOutButton);
 
-            var closeButton = CreateButton("✕", StatusRedBg, StatusRed, StatusRed);
-            closeButton.Padding = new Thickness(6, 1, 6, 1);
-            closeButton.FontSize = 10.5;
-            closeButton.FontWeight = FontWeights.SemiBold;
-            closeButton.ToolTip = "Close / kill this Roblox instance (hold Shift to skip confirmation)";
+            Button closeButton = _palette.CreateIconButton(Icons.Close, "Close / kill this Roblox instance (hold Shift to skip confirmation)");
             closeButton.Click += (s, e) =>
             {
                 e.Handled = true;
@@ -776,25 +728,25 @@ namespace RoMulti
                 ? ("Disconnected: " + tile.DisconnectReason + " — Click to dock & check")
                 : "Click to dock & control this Roblox window live in the stage";
 
-            if (tile.MuteButton != null && tile.MuteIcon != null)
+            if (tile.MuteButton != null)
             {
-                tile.MuteIcon.Data = tile.IsAudioMuted ? MutedSpeakerGeometry : UnmutedSpeakerGeometry;
-                tile.MuteIcon.Stroke = tile.IsAudioMuted ? StatusAmber : StatusGreen;
-                tile.MuteButton.BorderBrush = tile.IsAudioMuted ? StatusAmber : BorderSubtle;
-                tile.MuteButton.Background = tile.IsAudioMuted ? StatusAmberBg : BgCanvas;
-                tile.MuteButton.ToolTip = tile.IsAudioMuted ? "Audio Muted — Click to Unmute" : "Audio ON — Click to Mute";
+                string mute = tile.IsAudioMuted ? "Turn the sound of this account on" : "Mute this account";
+                Icons.SetGlyph(tile.MuteButton, tile.IsAudioMuted ? Icons.Muted : Icons.Sound);
+                tile.MuteButton.Foreground = tile.IsAudioMuted ? StatusAmber : TextSecondary;
+                tile.MuteButton.ToolTip = mute;
+                System.Windows.Automation.AutomationProperties.SetName(tile.MuteButton, mute);
             }
 
             if (tile.IsDisconnected && !isControlling)
-                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "DC", StatusRedBg, StatusRed, StatusRed);
+                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "Disconnected", StatusRedBg, StatusRed, StatusRed);
             else if (isControlling)
-                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "LIVE", StatusGreenBg, StatusGreen, StatusGreen);
+                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "Live", StatusGreenBg, StatusGreen, StatusGreen);
             else if (IsDocked(tile.Handle))
-                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "DOCKED", AccentBlueBg, AccentBlue, AccentBlue);
+                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "Docked", AccentBlueBg, AccentBlue, AccentBlue);
             else if (tile.Role == InstanceRole.AfkSaver)
                 SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "AFK", TealBg, TealAccent, TealAccent);
             else
-                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "MAIN", AccentBlueBg, AccentBlue, AccentBlue);
+                SetPillStyle(tile.RoleBadge, tile.RoleBadgeText, "Main", AccentBlueBg, AccentBlue, AccentBlue);
 
             if (tile.IsMinimized)
             {
@@ -1362,7 +1314,7 @@ namespace RoMulti
             if (!hasDocked)
             {
                 SetPillStyle(_stageStatePill, _stageStateText,
-                    _tiles.Count > 0 ? "SELECT A WINDOW" : "READY",
+                    _tiles.Count > 0 ? "Select a window" : "Ready",
                     _tiles.Count > 0 ? AccentBlueBg : BgElevated,
                     _tiles.Count > 0 ? AccentBlue : TextSecondary,
                     _tiles.Count > 0 ? AccentBlue : BorderSubtle);
@@ -1375,9 +1327,9 @@ namespace RoMulti
 
             bool isFocused = NativeMethods.GetForegroundWindow() == _dockedHwnd;
             if (isFocused)
-                SetPillStyle(_stageStatePill, _stageStateText, "● LIVE CONTROL", StatusGreenBg, StatusGreen, StatusGreen);
+                SetPillStyle(_stageStatePill, _stageStateText, "Live control", StatusGreenBg, StatusGreen, StatusGreen);
             else
-                SetPillStyle(_stageStatePill, _stageStateText, "● LIVE PREVIEW · CLICK STAGE", AccentBlueBg, AccentBlue, AccentBlue);
+                SetPillStyle(_stageStatePill, _stageStateText, "Click to control", AccentBlueBg, AccentBlue, AccentBlue);
 
             WindowTile tile;
             if (_tiles.TryGetValue(_dockedHwnd, out tile))

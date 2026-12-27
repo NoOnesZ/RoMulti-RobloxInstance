@@ -23,6 +23,7 @@ namespace RoMulti
             Run("ExtensionApi v1 contract defaults and --wait-pid parsing", TestContractDefaults);
             Run("Manifest validation rejects bad ids, versions, and traversal paths", TestManifestValidation);
             Run("GitHub URL parser, host allowlist, and release asset selector", TestGitHubUrlParsingAndAllowlist);
+            Run("Newest release with a zip is found behind other releases", TestNewestZipRelease);
             Run("Zip staging rejects zip-slip, missing manifest, and missing DLL", TestZipSlipAndLimitsRejected);
             Run("Stage, commit, update preserves data dir, and uninstall deletes cleanly", TestStageCommitUpdatePreservesDataAndUninstall);
             Run("ExtensionManager loads in-memory DLL, defers CreateView, and uninstalls without file lock", TestLoadInMemoryAndUninstallWithoutFileLock);
@@ -64,7 +65,7 @@ namespace RoMulti
         private static void TestContractDefaults()
         {
             Assert(ExtensionApi.CurrentApiVersion == 1, "Expected CurrentApiVersion == 1");
-            Assert(Program.Version == "1.7.0", "Expected Program.Version == 1.7.0, got " + Program.Version);
+            Assert(Program.Version == "1.7.2", "Expected Program.Version == 1.7.2, got " + Program.Version);
 
             int pid;
             Assert(Program.TryParseWaitPidArg(new[] { "--wait-pid", "12345" }, out pid) && pid == 12345,
@@ -172,6 +173,34 @@ namespace RoMulti
 
             Assert(ExtensionInstaller.IsVersionNewer("v1.1.0", "1.0.0"), "Expected v1.1.0 > 1.0.0");
             Assert(!ExtensionInstaller.IsVersionNewer("1.0.0", "1.0.0"), "Expected 1.0.0 not newer than 1.0.0");
+        }
+
+        private static string ReleaseJson(string tag, string asset, string flags)
+        {
+            return "{\"tag_name\":\"" + tag + "\"," + flags + "\"assets\":[{\"name\":\"" + asset + "\",\"browser_download_url\":\"https://github.com/o/r/releases/download/" + tag + "/" + asset + "\"}]}";
+        }
+
+        private static void TestNewestZipRelease()
+        {
+            string tag, url;
+            string list = "[" + string.Join(",",
+                ReleaseJson("android-v2.0.0", "App-2.0.0.apk", ""),
+                ReleaseJson("v1.1.9", "Extension-1.1.9.zip", ""),
+                ReleaseJson("v1.1.10", "Extension-1.1.10.zip", ""),
+                ReleaseJson("v1.3.0", "Extension-1.3.0.zip", "\"draft\":true,"),
+                ReleaseJson("v1.4.0", "Extension-1.4.0.zip", "\"prerelease\":true,")) + "]";
+            Assert(ExtensionInstaller.SelectNewestZipRelease(list, out tag, out url) == null && tag == "1.1.10" && url.EndsWith("Extension-1.1.10.zip"),
+                "Expected 1.1.10, got " + tag);
+            // Clover's v1.6.1 was a release of the Android app, with the extension still at 1.6.0.
+            string mixed = "[" + ReleaseJson("v1.6.1", "CloverEventWatcher-Extension-1.6.0.zip", "") + "]";
+            Assert(ExtensionInstaller.SelectNewestZipRelease(mixed, out tag, out url) == null && tag == "1.6.0",
+                "Expected the version of the zip, got " + tag);
+            string plain = "[" + ReleaseJson("summer", "Extension.zip", "") + "," + ReleaseJson("spring", "Extension.zip", "") + "]";
+            Assert(ExtensionInstaller.SelectNewestZipRelease(plain, out tag, out url) == null && tag == "summer",
+                "Expected the first release when tags have no version, got " + tag);
+            Assert(ExtensionInstaller.SelectNewestZipRelease("[" + ReleaseJson("v1.0.0", "App.apk", "") + "]", out tag, out url) != null,
+                "Expected an error when no release has a zip");
+            Assert(ExtensionInstaller.SelectNewestZipRelease("{broken", out tag, out url) != null, "Expected an error for broken JSON");
         }
 
         private static string CreateZip(string name, Dictionary<string, byte[]> entries)

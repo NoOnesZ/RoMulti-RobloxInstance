@@ -18,6 +18,8 @@ namespace RoMulti
     {
         private readonly ExtensionFocusLock _extensionFocusLock = new ExtensionFocusLock();
         private readonly HashSet<string> _updatingExtensionIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Newest version on GitHub by extension id, found when RoMulti opens.
+        private readonly Dictionary<string, string> _newestExtensionVersions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private ExtensionManager _extensionManager;
         private RadioButton _extensionsTab;
         private StackPanel _extensionsListPanel;
@@ -96,6 +98,29 @@ namespace RoMulti
             SyncSelectedExtensionUi();
         }
 
+        private async Task LookForExtensionUpdatesAsync()
+        {
+            foreach (var entry in _extensionManager.Extensions.ToList())
+            {
+                if (string.IsNullOrWhiteSpace(entry.Record.RepoUrl)) continue;
+                // Without internet the cards just stay as they are.
+                var check = await ExtensionInstaller.CheckForUpdateAsync(entry.Record.RepoUrl, entry.Record.Version, _shutdownCts.Token);
+                if (_closed) return;
+                if (!string.IsNullOrEmpty(check.Error) || !check.IsNewer) continue;
+                _newestExtensionVersions[entry.Record.Id] = check.LatestVersion;
+                Log("INFO", string.Format("Update available for {0}: v{1} (installed: v{2}). See the Extensions tab.",
+                    entry.Record.Name, check.LatestVersion, entry.Record.Version));
+                RebuildExtensionsSidebar();
+            }
+        }
+
+        private bool HasExtensionUpdate(ManagedExtension entry)
+        {
+            string newest;
+            return _newestExtensionVersions.TryGetValue(entry.Record.Id, out newest) &&
+                ExtensionInstaller.IsVersionNewer(newest, entry.Record.Version);
+        }
+
         private IRoMultiHost CreateExtensionHostContext(InstalledExtensionRecord record, string dataDir)
         {
             return new ExtensionHostContext(
@@ -144,7 +169,9 @@ namespace RoMulti
         {
             if (_extensionsTab == null) return;
             int count = _extensionManager != null ? _extensionManager.Extensions.Count : 0;
-            _extensionsTab.Content = count > 0 ? ("Extensions (" + count + ")") : "Extensions";
+            int updates = count > 0 ? _extensionManager.Extensions.Count(HasExtensionUpdate) : 0;
+            _extensionsTab.Content = count == 0 ? "Extensions"
+                : "Extensions (" + count + ")" + (updates == 0 ? "" : updates == 1 ? " · 1 update" : " · " + updates + " updates");
         }
 
         private void SyncSelectedExtensionUi()
@@ -168,7 +195,7 @@ namespace RoMulti
             sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             sideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            var addBtn = CreateButton("+ Add", ActionBlue, Brushes.White, ActionBlue, primary: true);
+            var addBtn = CreateButton("Add", Icons.Plus, BgElevated, AccentBlue, BorderSubtle);
             addBtn.Padding = new Thickness(10, 4, 10, 4);
             addBtn.FontSize = 12;
             addBtn.ToolTip = "Install an extension from a GitHub link or local .zip package";
@@ -259,7 +286,7 @@ namespace RoMulti
             {
                 _extensionsListPanel.Children.Add(new TextBlock
                 {
-                    Text = "No extensions installed.\nClick '+ Add' to install an add-on from a GitHub link or local .zip file.",
+                    Text = "No extensions installed.\nPress Add to install an add-on from a GitHub link or local .zip file.",
                     FontSize = 12,
                     Foreground = TextSecondary,
                     TextWrapping = TextWrapping.Wrap,
@@ -276,8 +303,8 @@ namespace RoMulti
 
                 var card = new Border
                 {
-                    Background = isSelected ? AccentBlueBg : BgElevated,
-                    BorderBrush = isSelected ? AccentBlue : BorderSubtle,
+                    Background = isSelected ? AccentBlueBg : Brushes.Transparent,
+                    BorderBrush = Brushes.Transparent,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(9),
                     Padding = new Thickness(10, 8, 10, 8),
@@ -287,48 +314,33 @@ namespace RoMulti
                 card.MouseLeftButtonUp += (s, e) => SelectExtension(id);
 
                 var stack = new StackPanel();
-                var statusText = new TextBlock { FontSize = 10.5, FontWeight = FontWeights.SemiBold };
-                var statusPill = new Border
-                {
-                    CornerRadius = new CornerRadius(8),
-                    BorderThickness = new Thickness(1),
-                    Padding = new Thickness(6, 1, 6, 1),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = statusText
-                };
+                string state;
+                Brush stateColor;
+                if (item.Status == ExtensionRuntimeStatus.Active) { state = "Active"; stateColor = StatusGreen; }
+                else if (item.Status == ExtensionRuntimeStatus.PendingRestart) { state = "Restart needed"; stateColor = StatusAmber; }
+                else if (item.Status == ExtensionRuntimeStatus.Error) { state = "Error"; stateColor = StatusRed; }
+                else if (item.Status == ExtensionRuntimeStatus.RunningOnCard) { state = "In the background"; stateColor = AccentBlue; }
+                else { state = "Off"; stateColor = TextSecondary; }
 
-                if (item.Status == ExtensionRuntimeStatus.Active)
-                    SetPillStyle(statusPill, statusText, "Active", StatusGreenBg, StatusGreen, StatusGreen);
-                else if (item.Status == ExtensionRuntimeStatus.PendingRestart)
-                    SetPillStyle(statusPill, statusText, "Restart", StatusAmberBg, StatusAmber, StatusAmber);
-                else if (item.Status == ExtensionRuntimeStatus.Error)
-                    SetPillStyle(statusPill, statusText, "Error", StatusRedBg, StatusRed, StatusRed);
-                else if (item.Status == ExtensionRuntimeStatus.RunningOnCard)
-                    SetPillStyle(statusPill, statusText, "On card", AccentBlueBg, AccentBlue, AccentBlue);
-                else
-                    SetPillStyle(statusPill, statusText, "Disabled", BgCanvas, TextSecondary, BorderSubtle);
-
-                var titleBlock = new TextBlock
+                stack.Children.Add(new TextBlock
                 {
                     Text = item.Record.Name,
                     FontSize = 13,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = TextPrimary,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                stack.Children.Add(MakeHeaderGrid(titleBlock, statusPill, new Thickness(0, 0, 0, 2)));
-
-                string meta = "v" + item.Record.Version +
-                    (string.IsNullOrWhiteSpace(item.Record.Author) ? "" : ("  •  " + item.Record.Author));
-                stack.Children.Add(new TextBlock
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                var meta = new TextBlock
                 {
-                    Text = meta,
-                    FontSize = 11,
+                    FontSize = 11.5,
                     Foreground = TextSecondary,
                     TextTrimming = TextTrimming.CharacterEllipsis,
-                    Margin = new Thickness(0, 0, 0, 6)
-                });
+                    Margin = new Thickness(0, 1, 0, 6),
+                    ToolTip = string.IsNullOrWhiteSpace(item.Record.Author) ? null : "Made by " + item.Record.Author
+                };
+                meta.Inlines.Add(new System.Windows.Documents.Run(state) { Foreground = stateColor });
+                meta.Inlines.Add(" · v" + item.Record.Version);
+                stack.Children.Add(meta);
 
                 var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 var enableToggle = CreateModernSwitch(
@@ -349,25 +361,32 @@ namespace RoMulti
                 if (!string.IsNullOrWhiteSpace(item.Record.RepoUrl))
                 {
                     bool busyUpdating = _updatingExtensionIds.Contains(id);
-                    var updBtn = CreateButton(busyUpdating ? "..." : "Update", BgSurface, AccentBlue, BorderSubtle);
+                    bool hasUpdate = HasExtensionUpdate(item);
+                    string tip = hasUpdate ? "Download this version from GitHub and install it" : "Look on GitHub for a newer version of " + item.Record.Name;
+                    Button updBtn = _palette.CreateIconButton(hasUpdate ? Icons.Download : Icons.Refresh, tip);
                     updBtn.IsEnabled = !busyUpdating;
-                    updBtn.Padding = new Thickness(7, 2, 7, 2);
-                    updBtn.FontSize = 11;
-                    updBtn.Margin = new Thickness(0, 0, 4, 0);
-                    updBtn.ToolTip = "Check GitHub Releases for a newer version";
+                    if (hasUpdate)
+                    {
+                        SetButtonStyle(updBtn, busyUpdating ? "Updating..." : "Update v" + _newestExtensionVersions[id], AccentBlueBg, AccentBlue, AccentBlue);
+                        updBtn.Padding = new Thickness(6, 2, 8, 2);
+                        updBtn.FontSize = 11.5;
+                    }
                     updBtn.Click += (s, e) => { e.Handled = true; AwaitUi(CheckAndUpdateExtensionAsync(item)); };
                     controls.Children.Add(updBtn);
                 }
 
-                var delBtn = CreateButton("Uninstall", StatusRedBg, StatusRed, StatusRed);
-                delBtn.Padding = new Thickness(7, 2, 7, 2);
-                delBtn.FontSize = 11;
-                delBtn.ToolTip = "Remove this extension and its saved data cleanly";
+                Button delBtn = _palette.CreateIconButton(Icons.Remove, "Uninstall " + item.Record.Name + " and remove its saved data");
                 delBtn.Click += (s, e) => { e.Handled = true; ConfirmUninstallExtension(item); };
                 controls.Children.Add(delBtn);
 
                 stack.Children.Add(controls);
-                card.Child = stack;
+                var body = new DockPanel();
+                Border picture = Icons.ExtensionTile(id, _palette, 34);
+                picture.VerticalAlignment = VerticalAlignment.Top;
+                picture.Margin = new Thickness(0, 2, 10, 0);
+                body.Children.Add(picture);
+                body.Children.Add(stack);
+                card.Child = body;
                 _extensionsListPanel.Children.Add(card);
             }
         }
@@ -387,7 +406,7 @@ namespace RoMulti
                 _extensionContentHost.Content = BuildExtensionPlaceholderCard(
                     "RoMulti Add-Ons & Extensions",
                     "Install companion tools like Clover Event Watcher or future Macros directly from a GitHub repository link or local .zip package. Add-ons run inside this tab, follow your Dark/Light theme, and can be uninstalled cleanly anytime.",
-                    "+ Add Extension",
+                    "Add Extension",
                     ShowAddExtensionDialog);
                 return;
             }

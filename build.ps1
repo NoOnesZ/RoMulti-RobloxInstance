@@ -34,7 +34,7 @@ $refs = @(
     "/r:$wpf\WindowsFormsIntegration.dll"
 )
 
-$sources = @("AssemblyInfo", "NativeMethods", "Models", "ExtensionApi", "ExtensionInstaller", "ExtensionManager", "ExtensionHostContext", "AppUpdater", "InstanceSessionStore", "GameBookmarkStore", "RobloxGraphicsSettings", "RobloxLogWatcher", "WindowStageLayout", "StageDocking", "GpuBoostEngine", "AfkOptimizer", "AntiAfkKeeper", "PhysicalInputMonitor", "RobloxHandleEngine", "BackgroundSetup", "BackgroundView", "SessionTask", "DesktopCards", "ThemePalette", "SessionRules", "SessionLink", "SessionWindow", "BackgroundRules", "BackgroundDesktop", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "MainWindow.Desktops", "MainWindow.Docking", "MainWindow.Extensions", "Program") |
+$sources = @("AssemblyInfo", "NativeMethods", "Models", "ExtensionApi", "ExtensionInstaller", "ExtensionManager", "ExtensionHostContext", "AppUpdater", "InstanceSessionStore", "GameBookmarkStore", "RobloxGraphicsSettings", "RobloxLogWatcher", "WindowStageLayout", "StageDocking", "GpuBoostEngine", "AfkOptimizer", "AntiAfkKeeper", "PhysicalInputMonitor", "RobloxHandleEngine", "BackgroundSetup", "BackgroundView", "SessionTask", "DesktopCards", "Icons", "ThemePalette", "SessionRules", "SessionLink", "SessionWindow", "BackgroundRules", "BackgroundDesktop", "MainWindow", "MainWindow.Theme", "MainWindow.Windows", "MainWindow.Desktops", "MainWindow.Docking", "MainWindow.Extensions", "Program") |
     ForEach-Object { Join-Path $root "src\$_.cs" }
 
 $cscArgs = @(

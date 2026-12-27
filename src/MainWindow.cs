@@ -309,6 +309,7 @@ namespace RoMulti
             InitializeExtensionsHost();
             AwaitUi(RefreshGpuCapabilityCaptionAsync());
             AwaitUi(CheckAppUpdateAsync(silent: true));
+            AwaitUi(LookForExtensionUpdatesAsync());
             await RefreshAsync(allowAutoActions: _autoUnlockToggle.IsChecked == true, forceHandleScan: true);
             if (_closed) return;
             AfkOptimizer.TrimSelfWorkingSet();
@@ -522,6 +523,9 @@ namespace RoMulti
             _extensionsTab.MinWidth = 48;
             _extensionsTab.MinHeight = 26;
             _extensionsTab.Padding = new Thickness(7, 3, 7, 3);
+            Icons.SetGlyph(_windowsTab, Icons.Desktops);
+            Icons.SetGlyph(_instancesTab, Icons.Instances);
+            Icons.SetGlyph(_extensionsTab, Icons.Extensions);
             navStack.Children.Add(_windowsTab);
             navStack.Children.Add(_instancesTab);
             navStack.Children.Add(_extensionsTab);
@@ -556,7 +560,7 @@ namespace RoMulti
             };
             right.Children.Add(_autoUnlockToggle);
 
-            _unlockAllBtn = CreateButton("Unlock All", BgElevated, TextPrimary, BorderSubtle, primary: true);
+            _unlockAllBtn = CreateButton("Unlock All", Icons.Unlock, BgElevated, TextPrimary, BorderSubtle, primary: true);
             _unlockAllBtn.FontSize = 11.5;
             _unlockAllBtn.Padding = new Thickness(6, 4, 6, 4);
             _unlockAllBtn.Margin = new Thickness(0, 0, 3, 0);
@@ -564,15 +568,7 @@ namespace RoMulti
             _unlockAllBtn.Click += (s, e) => AwaitUi(UnlockAllAsync());
             right.Children.Add(_unlockAllBtn);
 
-            var launchBtn = CreateButton("+ Launch", ActionBlue, System.Windows.Media.Brushes.White, ActionBlue, primary: true);
-            launchBtn.FontSize = 11.5;
-            launchBtn.Padding = new Thickness(7, 4, 7, 4);
-            launchBtn.Margin = new Thickness(0, 0, 3, 0);
-            launchBtn.ToolTip = "Launch a new Roblox instance";
-            launchBtn.Click += (s, e) => AwaitUi(LaunchNewRobloxAsync(forceLowSpec: false));
-            right.Children.Add(launchBtn);
-
-            var gamesBtn = CreateButton("Games ▾", BgElevated, TextPrimary, BorderSubtle);
+            var gamesBtn = CreateButton("Games", Icons.Games, BgElevated, TextPrimary, BorderSubtle);
             gamesBtn.FontSize = 11.5;
             gamesBtn.Padding = new Thickness(6, 4, 6, 4);
             gamesBtn.Margin = new Thickness(0, 0, 3, 0);
@@ -582,7 +578,7 @@ namespace RoMulti
             right.Children.Add(gamesBtn);
             right.Children.Add(_gamesPopup);
 
-            _antiAfkMenuBtn = CreateButton("Anti-AFK ▾", BgElevated, TextPrimary, BorderSubtle);
+            _antiAfkMenuBtn = CreateButton("Anti-AFK", Icons.Clock, BgElevated, TextPrimary, BorderSubtle);
             _antiAfkMenuBtn.FontSize = 11.5;
             _antiAfkMenuBtn.Padding = new Thickness(6, 4, 6, 4);
             _antiAfkMenuBtn.Margin = new Thickness(0, 0, 3, 0);
@@ -592,7 +588,7 @@ namespace RoMulti
             right.Children.Add(_antiAfkMenuBtn);
             right.Children.Add(_antiAfkPopup);
 
-            _boostMenuBtn = CreateButton("Boost ▾", BgElevated, TextPrimary, BorderSubtle);
+            _boostMenuBtn = CreateButton("Boost", Icons.Bolt, BgElevated, TextPrimary, BorderSubtle);
             _boostMenuBtn.FontSize = 11.5;
             _boostMenuBtn.Padding = new Thickness(6, 4, 6, 4);
             _boostMenuBtn.Margin = new Thickness(0, 0, 3, 0);
@@ -602,17 +598,23 @@ namespace RoMulti
             right.Children.Add(_boostMenuBtn);
             right.Children.Add(_boostPopup);
 
-            var settingsBtn = CreateButton("Settings ▾", BgElevated, TextPrimary, BorderSubtle);
-            settingsBtn.FontSize = 11.5;
-            settingsBtn.Padding = new Thickness(6, 4, 6, 4);
-            settingsBtn.Margin = new Thickness(0, 0, 3, 0);
-            settingsBtn.ToolTip = "AFK window size, CPU cap, hotkeys, alerts, window layouts, and app updates";
+            Button settingsBtn = _palette.CreateIconButton(Icons.Settings, "Settings");
+            settingsBtn.Margin = new Thickness(3, 0, 0, 0);
+            settingsBtn.ToolTip = "Settings: AFK window size, CPU cap, hotkeys, alerts, window layouts, and app updates";
             _settingsPopup = BuildSettingsPopup(settingsBtn);
             settingsBtn.Click += (s, e) => TogglePopup(_settingsPopup);
             right.Children.Add(settingsBtn);
             right.Children.Add(_settingsPopup);
 
-            right.Children.Add(BuildThemePicker());
+            right.Children.Add(BuildThemeButton());
+
+            var launchBtn = CreateButton("Launch", Icons.Plus, ActionBlue, System.Windows.Media.Brushes.White, ActionBlue, primary: true);
+            launchBtn.FontSize = 11.5;
+            launchBtn.Padding = new Thickness(9, 4, 11, 4);
+            launchBtn.Margin = new Thickness(6, 0, 0, 0);
+            launchBtn.ToolTip = "Launch a new Roblox instance";
+            launchBtn.Click += (s, e) => AwaitUi(LaunchNewRobloxAsync(forceLowSpec: false));
+            right.Children.Add(launchBtn);
 
             Grid.SetColumn(right, 2);
             grid.Children.Add(right);
@@ -762,7 +764,7 @@ namespace RoMulti
             _antiAfkMainToggle.Unchecked += (s, e) => SaveBoolSetting("AntiAfkIncludeMain", false);
             stack.Children.Add(_antiAfkMainToggle);
 
-            var pulseNowBtn = CreateButton("Test Pulse Now", AccentBlueBg, AccentBlue, AccentBlue, primary: true);
+            var pulseNowBtn = CreateButton("Test Pulse Now", Icons.Activity, AccentBlueBg, AccentBlue, AccentBlue, primary: true);
             pulseNowBtn.ToolTip = "Run one immediate Anti-AFK pulse on open AFK Saver windows (restores focus & cursor)";
             pulseNowBtn.Click += (s, e) =>
             {
@@ -868,12 +870,14 @@ namespace RoMulti
 
             stack.Children.Add(new TextBlock
             {
-                Text = "Preferences & AFK Power Saver",
+                Text = "Settings",
                 FontSize = 13.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimary,
                 Margin = new Thickness(2, 0, 2, 10)
             });
+
+            stack.Children.Add(CreateGroupLabel("AFK accounts"));
 
             // AFK Window Size toggle + segmented picker
             _afkAutoResizeToggle = CreateModernSwitch(
@@ -905,7 +909,7 @@ namespace RoMulti
             stack.Children.Add(_afkAutoResizeToggle);
             stack.Children.Add(afkSizePicker);
 
-            stack.Children.Add(CreateDivider(10, 9));
+            ((FrameworkElement)afkSizePicker).Margin = new Thickness(0, 0, 0, 10);
 
             _afkLowSpecLaunchToggle = AddSwitchSetting(
                 stack,
@@ -966,16 +970,19 @@ namespace RoMulti
                 new Thickness(2, 0, 2, 8),
                 null);
 
-            _includeMutexToggle = AddSwitchSetting(
-                stack,
-                "Also close legacy singleton mutex",
-                "IncludeLegacyMutex",
-                true,
-                "Close ROBLOX_singletonMutex alongside ROBLOX_singletonEvent",
-                null,
-                null,
-                new Thickness(2, 0, 2, 8),
-                _ => AwaitUi(RefreshAsync(allowAutoActions: false, forceHandleScan: true)));
+            var launchAfkBtn = CreateButton("Launch AFK account", Icons.Plus, TealBg, TealAccent, TealAccent);
+            launchAfkBtn.FontWeight = FontWeights.SemiBold;
+            launchAfkBtn.Margin = new Thickness(0, 4, 0, 0);
+            launchAfkBtn.ToolTip = "Launch a new Roblox instance with Graphics 1 & 30 FPS cap without changing your Main settings";
+            launchAfkBtn.Click += (s, e) =>
+            {
+                _settingsPopup.IsOpen = false;
+                AwaitUi(LaunchNewRobloxAsync(forceLowSpec: true));
+            };
+            stack.Children.Add(launchAfkBtn);
+
+            stack.Children.Add(CreateDivider(12, 10));
+            stack.Children.Add(CreateGroupLabel("Alerts, keys and locks"));
 
             _disconnectAlertsToggle = CreateModernSwitch(
                 "Crash & Disconnect alerts",
@@ -984,7 +991,7 @@ namespace RoMulti
             _disconnectAlertsToggle.Checked += (s, e) => { SaveBoolSetting("DisconnectAlertsEnabled", true); Log("INFO", "Crash & Disconnect alerts enabled."); };
             _disconnectAlertsToggle.Unchecked += (s, e) => { SaveBoolSetting("DisconnectAlertsEnabled", false); Log("INFO", "Crash & Disconnect alerts disabled."); };
             var webhookBtn = CreateButton(
-                string.IsNullOrWhiteSpace(_discordWebhookUrl) ? "Webhook" : "Webhook ✓",
+                string.IsNullOrWhiteSpace(_discordWebhookUrl) ? "Webhook" : "Webhook set",
                 string.IsNullOrWhiteSpace(_discordWebhookUrl) ? BgElevated : StatusGreenBg,
                 string.IsNullOrWhiteSpace(_discordWebhookUrl) ? TextSecondary : StatusGreen,
                 string.IsNullOrWhiteSpace(_discordWebhookUrl) ? BorderSubtle : StatusGreen);
@@ -1006,25 +1013,26 @@ namespace RoMulti
                 "Ctrl+Alt+1..4 focus accounts, Ctrl+Alt+P pause/resume Anti-AFK, Ctrl+Alt+M mute/unmute",
                 "Global hotkeys enabled (Ctrl+Alt+1..4, P, M).",
                 "Global hotkeys disabled.",
-                new Thickness(2, 0, 2, 4),
+                new Thickness(2, 0, 2, 8),
                 enabled =>
                 {
                     if (enabled) RegisterGlobalHotkeys();
                     else UnregisterGlobalHotkeys();
                 });
 
-            stack.Children.Add(CreateDivider(9, 9));
+            _includeMutexToggle = AddSwitchSetting(
+                stack,
+                "Also close legacy singleton mutex",
+                "IncludeLegacyMutex",
+                true,
+                "Close ROBLOX_singletonMutex alongside ROBLOX_singletonEvent",
+                null,
+                null,
+                new Thickness(2, 0, 2, 8),
+                _ => AwaitUi(RefreshAsync(allowAutoActions: false, forceHandleScan: true)));
 
-            var launchAfkBtn = CreateButton("+ Launch AFK (Graphics 1 · 30 FPS)", TealBg, TealAccent, TealAccent);
-            launchAfkBtn.FontWeight = FontWeights.SemiBold;
-            launchAfkBtn.Margin = new Thickness(0, 0, 0, 8);
-            launchAfkBtn.ToolTip = "Launch a new Roblox instance with Graphics 1 & 30 FPS cap without changing your Main settings";
-            launchAfkBtn.Click += (s, e) =>
-            {
-                _settingsPopup.IsOpen = false;
-                AwaitUi(LaunchNewRobloxAsync(forceLowSpec: true));
-            };
-            stack.Children.Add(launchAfkBtn);
+            stack.Children.Add(CreateDivider(8, 10));
+            stack.Children.Add(CreateGroupLabel("Arrange windows"));
 
             var tileGridBtn = CreateButton("Tile Grid", BgElevated, TextPrimary, BorderSubtle);
             tileGridBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; TileAllWindows(TileLayout.AutoGrid); };
@@ -1035,10 +1043,13 @@ namespace RoMulti
             var stripBtn = CreateButton("Main + AFK Strip", BgElevated, TextPrimary, BorderSubtle);
             stripBtn.ToolTip = "Place Main large on the left (74%) and stack AFK accounts neatly on the right strip";
             stripBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; TileAllWindows(TileLayout.MainAndAfkStrip); };
-            var mon2Btn = CreateButton("AFK → 2nd Monitor", BgElevated, TextPrimary, BorderSubtle);
+            var mon2Btn = CreateButton("AFK to 2nd Monitor", BgElevated, TextPrimary, BorderSubtle);
             mon2Btn.ToolTip = "Move all AFK Saver windows neatly onto your secondary monitor";
             mon2Btn.Click += (s, e) => { _settingsPopup.IsOpen = false; TileAllWindows(TileLayout.AfkToSecondMonitor); };
             stack.Children.Add(MakeEqualPairGrid(stripBtn, mon2Btn, 8, new Thickness(0, 6, 0, 0)));
+
+            stack.Children.Add(CreateDivider(12, 10));
+            stack.Children.Add(CreateGroupLabel("RoMulti"));
 
             var trayBtn = CreateButton("Minimize to Tray", BgElevated, TextPrimary, BorderSubtle);
             trayBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; HideToTray(); };
@@ -1050,7 +1061,7 @@ namespace RoMulti
                 isAdmin ? StatusGreen : BorderSubtle);
             adminBtn.IsEnabled = !isAdmin;
             adminBtn.Click += (s, e) => { _settingsPopup.IsOpen = false; RestartAsAdmin(); };
-            stack.Children.Add(MakeEqualPairGrid(trayBtn, adminBtn, 8, new Thickness(0, 6, 0, 0)));
+            stack.Children.Add(MakeEqualPairGrid(trayBtn, adminBtn, 8, new Thickness(0)));
 
             _checkUpdateBtn = CreateButton("Check for Updates (v" + Program.Version + ")", BgElevated, AccentBlue, BorderSubtle);
             _checkUpdateBtn.Margin = new Thickness(0, 6, 0, 0);
@@ -1072,7 +1083,7 @@ namespace RoMulti
         {
             var stack = new StackPanel { Width = 326 };
 
-            var addBtn = CreateButton("+ Add", AccentBlueBg, AccentBlue, AccentBlue);
+            var addBtn = CreateButton("Add", Icons.Plus, AccentBlueBg, AccentBlue, AccentBlue);
             addBtn.Padding = new Thickness(9, 2, 9, 2);
             addBtn.FontSize = 11.5;
             addBtn.Click += (s, e) =>
@@ -1084,7 +1095,7 @@ namespace RoMulti
             stack.Children.Add(MakeHeaderGrid(
                 new TextBlock
                 {
-                    Text = "Game & Private Server Bookmarks",
+                    Text = "Saved games",
                     FontSize = 13,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = TextPrimary,
@@ -1116,7 +1127,7 @@ namespace RoMulti
             {
                 _gamesListPanel.Children.Add(new TextBlock
                 {
-                    Text = "No saved games yet.\nClick '+ Add' to save a Roblox game URL, Place ID, or Private Server link for 1-click launch.",
+                    Text = "No saved games yet.\nPress Add to save a Roblox game URL, Place ID, or Private Server link for 1-click launch.",
                     FontSize = 11.5,
                     Foreground = TextSecondary,
                     TextWrapping = TextWrapping.Wrap,
@@ -1165,9 +1176,7 @@ namespace RoMulti
                 afkBtn.Click += (s, e) => { _gamesPopup.IsOpen = false; AwaitUi(LaunchGameBookmarkAsync(bm, forceLowSpec: true)); };
                 actions.Children.Add(afkBtn);
 
-                var delBtn = CreateButton("✕", StatusRedBg, StatusRed, StatusRed);
-                delBtn.Padding = new Thickness(6, 2, 6, 2);
-                delBtn.FontSize = 10.5;
+                Button delBtn = _palette.CreateIconButton(Icons.Remove, "Remove " + bm.Name + " from the saved games");
                 delBtn.Click += (s, e) =>
                 {
                     _gameBookmarks.Remove(bm);
@@ -1257,7 +1266,7 @@ namespace RoMulti
                 SaveStringSetting("DiscordWebhookUrl", val);
                 bool hasHook = !string.IsNullOrWhiteSpace(val);
                 SetButtonStyle(webhookBtn,
-                    hasHook ? "Webhook ✓" : "Webhook",
+                    hasHook ? "Webhook set" : "Webhook",
                     hasHook ? StatusGreenBg : BgElevated,
                     hasHook ? StatusGreen : TextSecondary,
                     hasHook ? StatusGreen : BorderSubtle);
@@ -1546,7 +1555,7 @@ namespace RoMulti
             {
                 SetButtonStyle(
                     _boostMenuBtn,
-                    "Boost ▾",
+                    "Boost",
                     anyActive ? AccentBlueBg : BgElevated,
                     anyActive ? AccentBlue : TextPrimary,
                     anyActive ? AccentBlue : BorderSubtle);
@@ -1784,7 +1793,7 @@ namespace RoMulti
             });
             _instancesSummaryText = new TextBlock
             {
-                Text = "Select an account to manage role, memory, or singleton handles.",
+                Text = "Select an account to manage it.",
                 FontSize = 12,
                 Foreground = TextSecondary,
                 Margin = new Thickness(0, 1, 0, 0)
@@ -1793,7 +1802,7 @@ namespace RoMulti
 
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            var unlockSelBtn = CreateButton("Unlock", StatusGreenBg, StatusGreen, StatusGreen);
+            var unlockSelBtn = CreateButton("Unlock", Icons.Unlock, BgElevated, TextPrimary, BorderSubtle);
             unlockSelBtn.Margin = new Thickness(0, 0, 6, 0);
             unlockSelBtn.Click += (s, e) => AwaitUi(UnlockSelectedAsync());
             btnRow.Children.Add(unlockSelBtn);
@@ -1803,7 +1812,7 @@ namespace RoMulti
             _toggleAfkBtn.Click += (s, e) => AwaitUi(ToggleSelectedRoleAsync());
             btnRow.Children.Add(_toggleAfkBtn);
 
-            var trimNowBtn = CreateButton("Trim RAM", BgElevated, TealAccent, BorderSubtle);
+            var trimNowBtn = CreateButton("Trim RAM", Icons.Memory, BgElevated, TextPrimary, BorderSubtle);
             trimNowBtn.Margin = new Thickness(0, 0, 6, 0);
             trimNowBtn.ToolTip = "Trim working set RAM of the selected account and all AFK Saver accounts";
             trimNowBtn.Click += (s, e) =>
@@ -1813,22 +1822,22 @@ namespace RoMulti
             };
             btnRow.Children.Add(trimNowBtn);
 
-            var focusBtn = CreateButton("Focus", BgElevated, TextPrimary, BorderSubtle);
+            var focusBtn = CreateButton("Focus", Icons.Focus, BgElevated, TextPrimary, BorderSubtle);
             focusBtn.Margin = new Thickness(0, 0, 6, 0);
             focusBtn.Click += (s, e) => FocusSelected();
             btnRow.Children.Add(focusBtn);
 
-            var renameBtn = CreateButton("Rename", BgElevated, TextPrimary, BorderSubtle);
+            var renameBtn = CreateButton("Rename", Icons.Rename, BgElevated, TextPrimary, BorderSubtle);
             renameBtn.Margin = new Thickness(0, 0, 6, 0);
             renameBtn.Click += (s, e) => RenameSelected();
             btnRow.Children.Add(renameBtn);
 
-            var killBtn = CreateButton("Close App", StatusRedBg, StatusRed, StatusRed);
-            killBtn.Margin = new Thickness(0, 0, 6, 0);
+            var killBtn = CreateQuietButton("Close App", Icons.Close, StatusRed);
+            killBtn.Margin = new Thickness(6, 0, 0, 0);
             killBtn.Click += (s, e) => AwaitUi(KillSelectedAsync());
             btnRow.Children.Add(killBtn);
 
-            var killAllBtn = CreateButton("Close All", BgElevated, StatusRed, BorderSubtle);
+            var killAllBtn = CreateQuietButton("Close All", null, StatusRed);
             killAllBtn.Click += (s, e) => AwaitUi(KillAllAsync());
             btnRow.Children.Add(killAllBtn);
 
@@ -1856,14 +1865,15 @@ namespace RoMulti
             gv.Columns.Add(CreateTextColumn("CPU", "CpuDisplay", 62, bold: false, mono: true));
             gv.Columns.Add(CreateTextColumn("Audio", "AudioDisplay", 64, bold: true, mono: false,
                 foregroundKey: "IsAudioMuted", foregroundSelect: value => Equals(value, true) ? TextSecondary : StatusGreen, fontSize: 11.5));
-            gv.Columns.Add(CreateTextColumn("Window", "WindowDisplay", 230, bold: false, mono: false));
+            gv.Columns.Add(CreateTextColumn("Window", "WindowDisplay", 210, bold: false, mono: false));
             gv.Columns.Add(CreateTextColumn("Profile", "ProfileDisplay", 108, bold: false, mono: false));
             gv.Columns.Add(CreateTextColumn("Anti-AFK", "AntiAfkDisplay", 105, bold: false, mono: false));
             gv.Columns.Add(CreateTextColumn("Uptime", "UptimeDisplay", 90, bold: false, mono: false));
             _instancesList.View = gv;
 
-            Grid.SetRow(_instancesList, 1);
-            grid.Children.Add(_instancesList);
+            UIElement instancesArea = WithEmptyText(_instancesList, "No Roblox is running. Press Launch to open an account.");
+            Grid.SetRow(instancesArea, 1);
+            grid.Children.Add(instancesArea);
 
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             _selectedProfileText = new TextBlock
@@ -1932,12 +1942,12 @@ namespace RoMulti
 
             var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            var closeHandleBtn = CreateButton("Close Selected Lock", StatusAmberBg, StatusAmber, StatusAmber);
+            var closeHandleBtn = CreateButton("Close Selected Lock", Icons.Unlock, BgElevated, TextPrimary, BorderSubtle);
             closeHandleBtn.Margin = new Thickness(0, 0, 6, 0);
             closeHandleBtn.Click += (s, e) => AwaitUi(CloseSelectedHandleAsync());
             rightBtns.Children.Add(closeHandleBtn);
 
-            var refreshBtn = CreateButton("Refresh", BgElevated, TextPrimary, BorderSubtle);
+            var refreshBtn = CreateButton("Refresh", Icons.Refresh, BgElevated, TextPrimary, BorderSubtle);
             refreshBtn.Click += (s, e) => AwaitUi(RefreshAsync(allowAutoActions: false, forceHandleScan: true));
             rightBtns.Children.Add(refreshBtn);
 
@@ -1958,8 +1968,9 @@ namespace RoMulti
             gv.Columns.Add(CreateTextColumn("Access", "AccessHex", 94, bold: false, mono: true));
             _handlesList.View = gv;
 
-            Grid.SetRow(_handlesList, 1);
-            grid.Children.Add(_handlesList);
+            UIElement handlesArea = WithEmptyText(_handlesList, "No locks on this account.");
+            Grid.SetRow(handlesArea, 1);
+            grid.Children.Add(handlesArea);
 
             return CreateSurfaceCard(grid, new Thickness(14, 12, 14, 12), new Thickness(0));
         }
@@ -1980,9 +1991,7 @@ namespace RoMulti
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            var closeBtn = CreateButton("Close", BgElevated, TextSecondary, BorderSubtle);
-            closeBtn.Padding = new Thickness(9, 2, 9, 2);
-            closeBtn.FontSize = 11.5;
+            Button closeBtn = _palette.CreateIconButton(Icons.Close, "Close the activity list");
             closeBtn.Click += (s, e) => ToggleActivityDrawer();
             var head = MakeHeaderGrid(
                 new TextBlock
@@ -2159,7 +2168,7 @@ namespace RoMulti
             _statusUpdateBtn.Click += (s, e) => AwaitUi(PromptAndApplyAppUpdateAsync(_availableAppUpdate));
             right.Children.Add(_statusUpdateBtn);
 
-            _optimizeRamBtn = CreateButton("Optimize RAM", BgElevated, TealAccent, BorderSubtle);
+            _optimizeRamBtn = CreateButton("Optimize RAM", Icons.Memory, BgElevated, TealAccent, BorderSubtle);
             _optimizeRamBtn.Padding = new Thickness(10, 2, 10, 2);
             _optimizeRamBtn.Margin = new Thickness(0, 0, 6, 0);
             _optimizeRamBtn.FontSize = 11.5;
@@ -2167,7 +2176,7 @@ namespace RoMulti
             _optimizeRamBtn.Click += (s, e) => AwaitUi(OptimizeRamNowAsync());
             right.Children.Add(_optimizeRamBtn);
 
-            _activityToggleBtn = CreateButton("Activity", BgElevated, TextSecondary, BorderSubtle);
+            _activityToggleBtn = CreateButton("Activity", Icons.Activity, BgElevated, TextSecondary, BorderSubtle);
             _activityToggleBtn.Padding = new Thickness(10, 2, 10, 2);
             _activityToggleBtn.FontSize = 11.5;
             _activityToggleBtn.ToolTip = "Show or hide recent app events";
@@ -3566,7 +3575,7 @@ namespace RoMulti
                     Log("OK", string.Format(
                         "Optimized RAM: freed ~{0} from {1} Roblox account(s) ({2:0} → {3:0} MB) + ~{4:0} MB from RoMulti.",
                         freedText, okCount, totalBefore, totalAfter, freedSelf));
-                    btnLabel = freedRoblox >= 1.0 ? ("Freed ~" + freedText + " ✓") : ("Trimmed (" + okCount + ") ✓");
+                    btnLabel = freedRoblox >= 1.0 ? ("Freed ~" + freedText) : ("Trimmed (" + okCount + ")");
                 }
                 else if (failCount > 0)
                 {
@@ -3583,7 +3592,7 @@ namespace RoMulti
                         ? "No background Roblox accounts to trim."
                         : "Launch Roblox to trim game RAM too.";
                     Log("OK", string.Format("Optimized RoMulti RAM (~{0:0} MB freed). {1}", freedSelf, extra));
-                    btnLabel = freedSelf >= 1.0 ? string.Format("RoMulti -{0:0} MB ✓", freedSelf) : "RAM OK ✓";
+                    btnLabel = freedSelf >= 1.0 ? string.Format("RoMulti -{0:0} MB", freedSelf) : "RAM OK";
                 }
 
                 await RefreshAsync(allowAutoActions: false);
@@ -3996,7 +4005,7 @@ namespace RoMulti
             if (_antiAfkMenuBtn != null)
             {
                 SetButtonStyle(_antiAfkMenuBtn,
-                    enabled ? "● Anti-AFK ▾" : "Anti-AFK ▾",
+                    "Anti-AFK",
                     enabled ? StatusGreenBg : BgElevated,
                     enabled ? StatusGreen : TextPrimary,
                     enabled ? StatusGreen : BorderSubtle);
@@ -4471,7 +4480,7 @@ namespace RoMulti
             headerStyle.Setters.Add(new Setter(Control.BackgroundProperty, ThemePalette.Live(BgElevated)));
             headerStyle.Setters.Add(new Setter(Control.ForegroundProperty, ThemePalette.Live(TextSecondary)));
             headerStyle.Setters.Add(new Setter(Control.BorderBrushProperty, ThemePalette.Live(BorderSubtle)));
-            headerStyle.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0, 0, 1, 1)));
+            headerStyle.Setters.Add(new Setter(Control.TemplateProperty, HeaderTemplate));
             headerStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 6, 8, 6)));
             headerStyle.Setters.Add(new Setter(Control.FontFamilyProperty, AppFont));
             headerStyle.Setters.Add(new Setter(Control.FontSizeProperty, 11.5));
@@ -4480,7 +4489,7 @@ namespace RoMulti
             lv.Resources.Add(typeof(GridViewColumnHeader), headerStyle);
 
             var itemStyle = new Style(typeof(ListViewItem));
-            itemStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(4, 5, 4, 5)));
+            itemStyle.Setters.Add(new Setter(Control.TemplateProperty, RowTemplate));
             itemStyle.Setters.Add(new Setter(Control.BackgroundProperty, System.Windows.Media.Brushes.Transparent));
             itemStyle.Setters.Add(new Setter(Control.ForegroundProperty, ThemePalette.Live(TextPrimary)));
             itemStyle.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0, 0, 0, 1)));
@@ -4492,12 +4501,51 @@ namespace RoMulti
             itemStyle.Triggers.Add(hoverTrigger);
 
             var selTrigger = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
-            selTrigger.Setters.Add(new Setter(Control.BackgroundProperty, ThemePalette.Live(BgHover)));
+            selTrigger.Setters.Add(new Setter(Control.BackgroundProperty, ThemePalette.Live(AccentBlueBg)));
             selTrigger.Setters.Add(new Setter(Control.ForegroundProperty, ThemePalette.Live(TextPrimary)));
             itemStyle.Triggers.Add(selTrigger);
 
             lv.ItemContainerStyle = itemStyle;
             return lv;
+        }
+
+        // The templates of Windows draw white lines between the columns and a shine on the selected row.
+        private const string TemplateHead = "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='";
+        private static readonly ControlTemplate HeaderTemplate = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(TemplateHead + "GridViewColumnHeader'>" +
+            "<Grid>" +
+            "<Border Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='0,0,0,1' Padding='{TemplateBinding Padding}'>" +
+            "<ContentPresenter HorizontalAlignment='Left' VerticalAlignment='Center'/></Border>" +
+            // Still there to drag a column wider; its line shows only under the mouse.
+            "<Thumb x:Name='PART_HeaderGripper' HorizontalAlignment='Right' Width='9' Cursor='SizeWE'><Thumb.Template><ControlTemplate TargetType='Thumb'>" +
+            "<Border Background='Transparent'><Border x:Name='Line' Width='1' HorizontalAlignment='Right' Margin='0,6' Opacity='0' Background='{Binding Foreground, RelativeSource={RelativeSource AncestorType=GridViewColumnHeader}}'/></Border>" +
+            "<ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Line' Property='Opacity' Value='0.6'/></Trigger></ControlTemplate.Triggers>" +
+            "</ControlTemplate></Thumb.Template></Thumb>" +
+            "</Grid></ControlTemplate>");
+        private static readonly ControlTemplate RowTemplate = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(TemplateHead + "ListViewItem'>" +
+            "<Border Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}' Padding='2,6'>" +
+            "<GridViewRowPresenter VerticalAlignment='Center'/></Border></ControlTemplate>");
+
+        private UIElement WithEmptyText(ListView list, string text)
+        {
+            var note = new TextBlock
+            {
+                Text = text,
+                FontSize = 12.5,
+                Foreground = TextSecondary,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            };
+            var style = new Style(typeof(TextBlock));
+            style.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Collapsed));
+            var empty = new DataTrigger { Binding = new System.Windows.Data.Binding("HasItems") { Source = list }, Value = false };
+            empty.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible));
+            style.Triggers.Add(empty);
+            note.Style = style;
+            var area = new Grid();
+            area.Children.Add(list);
+            area.Children.Add(note);
+            return area;
         }
 
         private static GridViewColumn CreateTextColumn(
@@ -4555,7 +4603,7 @@ namespace RoMulti
             if (bordered)
             {
                 border.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-                border.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding(keyPath) { Converter = fgConv });
+                border.SetValue(Border.BorderBrushProperty, System.Windows.Media.Brushes.Transparent);
             }
 
             var tb = new FrameworkElementFactory(typeof(TextBlock));

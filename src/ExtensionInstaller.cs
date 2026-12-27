@@ -319,6 +319,33 @@ namespace RoMulti
             return null;
         }
 
+        // A repository can also release other things, such as an Android app, so GitHub's "latest" may have no extension.
+        public static string SelectNewestZipRelease(string releasesJson, out string version, out string assetUrl)
+        {
+            version = null;
+            assetUrl = null;
+            var ser = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+            object[] releases;
+            try { releases = ser.DeserializeObject(releasesJson) as object[]; }
+            catch (Exception ex) { return "Invalid GitHub release JSON: " + ex.Message; }
+            if (releases == null) return "Invalid GitHub release JSON.";
+
+            foreach (object item in releases)
+            {
+                var release = item as Dictionary<string, object>;
+                if (release == null || ReadJsonString(release, "draft") == "True" || ReadJsonString(release, "prerelease") == "True") continue;
+                string tag, url;
+                if (SelectReleaseZipAsset(ser.Serialize(release), out tag, out url) != null) continue;
+                // The zip can be older than its release, for example when only the Android app is new.
+                var inName = Regex.Matches(url.Substring(url.LastIndexOf('/') + 1), @"\d+(\.\d+)+");
+                string found = inName.Count > 0 ? inName[inName.Count - 1].Value : tag;
+                if (assetUrl != null && !IsVersionNewer(found, version)) continue;
+                version = found;
+                assetUrl = url;
+            }
+            return assetUrl == null ? "No GitHub release of this repository has a .zip extension." : null;
+        }
+
         public static bool IsVersionNewer(string candidateVersion, string currentVersion)
         {
             int[] cand = ParseVersionParts(candidateVersion);
@@ -554,13 +581,14 @@ namespace RoMulti
             string downloadUrl = target.DirectZipUrl;
             if (string.IsNullOrEmpty(downloadUrl))
             {
-                string apiUrl = string.IsNullOrEmpty(target.Tag)
-                    ? string.Format("https://api.github.com/repos/{0}/{1}/releases/latest", target.Owner, target.Repo)
-                    : string.Format("https://api.github.com/repos/{0}/{1}/releases/tags/{2}", target.Owner, target.Repo, Uri.EscapeDataString(target.Tag));
-
-                string releaseJson = await FetchStringWithAllowlistedRedirectsAsync(apiUrl, ct).ConfigureAwait(false);
+                string api = string.Format("https://api.github.com/repos/{0}/{1}/releases", target.Owner, target.Repo);
+                bool newest = string.IsNullOrEmpty(target.Tag);
+                string releaseJson = await FetchStringWithAllowlistedRedirectsAsync(
+                    newest ? api + "?per_page=30" : api + "/tags/" + Uri.EscapeDataString(target.Tag), ct).ConfigureAwait(false);
                 string tag;
-                string assetErr = SelectReleaseZipAsset(releaseJson, out tag, out downloadUrl);
+                string assetErr = newest
+                    ? SelectNewestZipRelease(releaseJson, out tag, out downloadUrl)
+                    : SelectReleaseZipAsset(releaseJson, out tag, out downloadUrl);
                 if (assetErr != null) throw new InvalidOperationException(assetErr);
             }
 
@@ -607,10 +635,10 @@ namespace RoMulti
             try
             {
                 EnsureTls12();
-                string apiUrl = string.Format("https://api.github.com/repos/{0}/{1}/releases/latest", target.Owner, target.Repo);
+                string apiUrl = string.Format("https://api.github.com/repos/{0}/{1}/releases?per_page=30", target.Owner, target.Repo);
                 string releaseJson = await FetchStringWithAllowlistedRedirectsAsync(apiUrl, ct).ConfigureAwait(false);
                 string tag, assetUrl;
-                string assetErr = SelectReleaseZipAsset(releaseJson, out tag, out assetUrl);
+                string assetErr = SelectNewestZipRelease(releaseJson, out tag, out assetUrl);
                 if (assetErr != null)
                 {
                     result.Error = assetErr;

@@ -87,7 +87,7 @@ namespace RoMulti
             var box = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
             box.Children.Add(new TextBlock
             {
-                Text = "Cards",
+                Text = "Background desktop",
                 FontSize = 13.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimary,
@@ -105,7 +105,7 @@ namespace RoMulti
             DesktopCard card = Card;
             if (card == null)
             {
-                var add = CreateButton("+ Add background desktop", BgElevated, AccentBlue, BorderSubtle);
+                var add = CreateButton("Add background desktop", Icons.Plus, BgElevated, AccentBlue, BorderSubtle);
                 add.Padding = new Thickness(10, 7, 10, 7);
                 add.ToolTip = "A second desktop inside RoMulti: one account keeps fishing there while you use this PC";
                 add.Click += (s, e) => ShowAddCardDialog();
@@ -182,7 +182,7 @@ namespace RoMulti
             _cardStart = CardButton("Start", ActionBlue, Brushes.White, ActionBlue, "Open the background desktop and Roblox in it", () => AwaitUi(StartCardAsync()));
             _cardMacro = CardButton("Macro window", BgElevated, TextPrimary, BorderSubtle, "Show or hide the pages and settings of this card's extensions, inside the background desktop", () => _background.ToggleMacroWindow());
             _cardPop = CardButton("Pop out", BgElevated, TextPrimary, BorderSubtle, "Show the background desktop in its own window", () => PopOutBackground(_backgroundWindow == null));
-            _cardStop = CardButton("Stop", StatusRedBg, StatusRed, StatusRed, "Close the background desktop and the Roblox in it", ConfirmStopCard);
+            _cardStop = CardButton("Stop", Brushes.Transparent, StatusRed, Brushes.Transparent, "Close the background desktop and the Roblox in it", ConfirmStopCard);
             AddRow(page, MakeHeaderGrid(left, _cardActions, new Thickness(2, 0, 2, 6)), 0);
 
             _cardFacts = CardText(12, TextSecondary);
@@ -347,7 +347,7 @@ namespace RoMulti
 
             SetText(_cardFacts, ready ? DescribeUse() : "");
             int step = Array.IndexOf(StartSteps, phase);
-            SetText(_cardSteps, step < 0 || ready ? "" : string.Join("  →  ", StartStepNames.Select((x, i) => i == step ? "● " + x : x)));
+            SetText(_cardSteps, step < 0 || ready ? "" : string.Join("  →  ", StartStepNames.Select((x, i) => i == step ? x + "…" : x)));
             string message = !string.IsNullOrEmpty(_background.Message) ? _background.Message
                 : _cardNote.Length > 0 ? _cardNote : _setup == null || running ? "" : _setup.Problem;
             if (ready && _background.Status != null && _background.Status.ExtensionErrors.Length > 0)

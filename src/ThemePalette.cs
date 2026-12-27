@@ -129,11 +129,28 @@ namespace RoMulti
                 FontWeight = primary ? FontWeights.SemiBold : FontWeights.Medium,
                 Background = bg,
                 Foreground = fg,
-                BorderBrush = border,
+                BorderBrush = Edge(bg, fg, border),
                 BorderThickness = new Thickness(1),
                 Cursor = Cursors.Hand,
                 Template = RoundedButton
             };
+        }
+
+        // A tinted button or label needs no outline in its text colour as well: the tint is enough.
+        public static Brush Edge(Brush bg, Brush fg, Brush border)
+        {
+            return ReferenceEquals(border, fg) ? bg : border;
+        }
+
+        // Icon only. The name is read out by screen readers and shown as the tooltip.
+        public Button CreateIconButton(Geometry glyph, string name)
+        {
+            var button = CreateButton("", Brushes.Transparent, TextSecondary, Brushes.Transparent);
+            button.Padding = new Thickness(4);
+            button.ToolTip = name;
+            Icons.SetGlyph(button, glyph);
+            System.Windows.Automation.AutomationProperties.SetName(button, name);
+            return button;
         }
 
         public ControlTemplate RoundedButton
@@ -152,16 +169,44 @@ namespace RoMulti
             borderFactory.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
             borderFactory.SetBinding(Border.PaddingProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
 
+            var row = new FrameworkElementFactory(typeof(StackPanel));
+            row.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+            row.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            row.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            row.AppendChild(Icons.ForTemplate("icon"));
             var cp = new FrameworkElementFactory(typeof(ContentPresenter));
-            cp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-            cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            borderFactory.AppendChild(cp);
+            cp.Name = "text";
+            cp.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            row.AppendChild(cp);
+            borderFactory.AppendChild(row);
 
-            template.VisualTree = borderFactory;
+            // Lies over the button: works on every button colour, in both themes.
+            var shade = new FrameworkElementFactory(typeof(Border));
+            shade.Name = "shade";
+            shade.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+            shade.SetBinding(Border.BackgroundProperty, Live(TextPrimary));
+            shade.SetValue(UIElement.OpacityProperty, 0.0);
+            shade.SetValue(UIElement.IsHitTestVisibleProperty, false);
+
+            var grid = new FrameworkElementFactory(typeof(Grid));
+            grid.AppendChild(borderFactory);
+            grid.AppendChild(shade);
+            template.VisualTree = grid;
+
+            var noIcon = new Trigger { Property = Icons.GlyphProperty, Value = null };
+            noIcon.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Collapsed, "icon"));
+            template.Triggers.Add(noIcon);
+            var noText = new Trigger { Property = ContentControl.ContentProperty, Value = "" };
+            noText.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Collapsed, "text"));
+            noText.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0), "icon"));
+            template.Triggers.Add(noText);
 
             var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hoverTrigger.Setters.Add(new Setter(UIElement.OpacityProperty, 0.88, "bd"));
+            hoverTrigger.Setters.Add(new Setter(UIElement.OpacityProperty, 0.08, "shade"));
             template.Triggers.Add(hoverTrigger);
+            var pressedTrigger = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
+            pressedTrigger.Setters.Add(new Setter(UIElement.OpacityProperty, 0.15, "shade"));
+            template.Triggers.Add(pressedTrigger);
 
             var disabledTrigger = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
             disabledTrigger.Setters.Add(new Setter(UIElement.OpacityProperty, 0.42, "bd"));
@@ -236,13 +281,8 @@ namespace RoMulti
             sbStyle.Triggers.Add(horizTrigger);
             resources.Add(typeof(ScrollBar), sbStyle);
 
-            // Live theme resources for XAML ControlTemplates (ComboBox popup & hover states)
-            resources["RoMultiBgSurface"] = BgSurface;
-            resources["RoMultiBorderSubtle"] = BorderSubtle;
-            resources["RoMultiTextSecondary"] = TextSecondary;
-            resources["RoMultiAccentBlue"] = AccentBlue;
-
-            // Modern themed ComboBox & ComboBoxItem (readable in both Dark & Light modes)
+            // Modern themed ComboBox & ComboBoxItem (readable in both Dark & Light modes).
+            // The template takes its colours from the box: a resource used in a template is frozen, and then the theme cannot change any more.
             var cbStyle = new Style(typeof(ComboBox));
             cbStyle.Setters.Add(new Setter(Control.BackgroundProperty, Live(BgElevated)));
             cbStyle.Setters.Add(new Setter(Control.ForegroundProperty, Live(TextPrimary)));
@@ -260,18 +300,18 @@ namespace RoMulti
                 "      <ToggleButton.Template>" +
                 "        <ControlTemplate TargetType='ToggleButton'>" +
                 "          <Border x:Name='CbBd' CornerRadius='7' Background='{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}' BorderBrush='{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}' BorderThickness='{Binding BorderThickness, RelativeSource={RelativeSource AncestorType=ComboBox}}'>" +
-                "            <Path Data='M 0,0 L 4,4 L 8,0' Stroke='{DynamicResource RoMultiTextSecondary}' StrokeThickness='1.5' StrokeStartLineCap='Round' StrokeEndLineCap='Round' HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,1,9,0'/>" +
+                "            <Path Data='M 0,0 L 4,4 L 8,0' Stroke='{Binding Foreground, RelativeSource={RelativeSource AncestorType=ComboBox}}' Opacity='0.7' StrokeThickness='1.5' StrokeStartLineCap='Round' StrokeEndLineCap='Round' HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,1,9,0'/>" +
                 "          </Border>" +
                 "          <ControlTemplate.Triggers>" +
-                "            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='CbBd' Property='BorderBrush' Value='{DynamicResource RoMultiAccentBlue}'/></Trigger>" +
-                "            <Trigger Property='IsChecked' Value='True'><Setter TargetName='CbBd' Property='BorderBrush' Value='{DynamicResource RoMultiAccentBlue}'/></Trigger>" +
+                "            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='CbBd' Property='BorderBrush' Value='#3B82F6'/></Trigger>" +
+                "            <Trigger Property='IsChecked' Value='True'><Setter TargetName='CbBd' Property='BorderBrush' Value='#3B82F6'/></Trigger>" +
                 "          </ControlTemplate.Triggers>" +
                 "        </ControlTemplate>" +
                 "      </ToggleButton.Template>" +
                 "    </ToggleButton>" +
                 "    <ContentPresenter x:Name='ContentSite' IsHitTestVisible='False' Content='{TemplateBinding SelectionBoxItem}' ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}' Margin='{TemplateBinding Padding}' VerticalAlignment='Center' HorizontalAlignment='Left'/>" +
                 "    <Popup x:Name='PART_Popup' Placement='Bottom' VerticalOffset='4' IsOpen='{TemplateBinding IsDropDownOpen}' AllowsTransparency='True' Focusable='False' PopupAnimation='Fade'>" +
-                "      <Border MinWidth='{TemplateBinding ActualWidth}' MaxHeight='{TemplateBinding MaxDropDownHeight}' Background='{DynamicResource RoMultiBgSurface}' BorderBrush='{DynamicResource RoMultiBorderSubtle}' BorderThickness='1' CornerRadius='8' Padding='4'>" +
+                "      <Border MinWidth='{TemplateBinding ActualWidth}' MaxHeight='{TemplateBinding MaxDropDownHeight}' Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='1' CornerRadius='8' Padding='4'>" +
                 "        <ScrollViewer VerticalScrollBarVisibility='Auto'><ItemsPresenter/></ScrollViewer>" +
                 "      </Border>" +
                 "    </Popup>" +

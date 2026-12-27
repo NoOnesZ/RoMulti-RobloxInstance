@@ -13,6 +13,7 @@ namespace RoMulti
             Console.WriteLine("PASS " + description);
         }
 
+        [STAThread]
         public static void Main(string[] args)
         {
             CheckSetupPlans();
@@ -26,6 +27,7 @@ namespace RoMulti
             CheckStartRules();
             CheckGuards();
             CheckThemeSwitch();
+            CheckButtonIcons();
         }
 
         private static SetupOriginal WasOff()
@@ -313,6 +315,22 @@ namespace RoMulti
             Check(!alarm.Check(10) && alarm.Check(200), "A new alarm only after the macro worked again");
         }
 
+        private static void CheckButtonIcons()
+        {
+            var palette = new ThemePalette();
+            var button = palette.CreateButton("Games", palette.BgElevated, palette.TextPrimary, palette.BorderSubtle);
+            Func<string, System.Windows.UIElement> part = name => (System.Windows.UIElement)button.Template.FindName(name, button);
+            button.ApplyTemplate();
+            Check(part("icon").Visibility != System.Windows.Visibility.Visible, "A button without an icon leaves no gap");
+            Icons.SetGlyph(button, Icons.Games);
+            button.Content = "Games (2)"; // the texts of buttons change while the program runs
+            Check(part("icon").Visibility == System.Windows.Visibility.Visible && ((System.Windows.Shapes.Path)part("icon")).Data == Icons.Games, "The icon stays when the text of a button changes");
+            palette.Apply(false);
+            Check(((System.Windows.Shapes.Path)part("icon")).Stroke == palette.TextPrimary && !palette.TextPrimary.IsFrozen, "Icons follow the theme");
+            Check(System.Windows.Automation.AutomationProperties.GetName(palette.CreateIconButton(Icons.Close, "Close")) == "Close", "A button with only an icon has a name for screen readers");
+            Check(palette.CreateButton("AFK", palette.TealBg, palette.TealAccent, palette.TealAccent).BorderBrush == palette.TealBg, "Tinted buttons have no outline in the text colour");
+        }
+
         private static void CheckThemeSwitch()
         {
             var palette = new ThemePalette();
@@ -323,6 +341,12 @@ namespace RoMulti
                 var style = resources[key] as System.Windows.Style;
                 if (style != null) style.Seal(); // WPF does this when a control uses the style
             }
+            // A choice box on the screen, as on the Instances page
+            var box = new System.Windows.Controls.ComboBox { Style = (System.Windows.Style)resources[typeof(System.Windows.Controls.ComboBox)] };
+            var page = new System.Windows.Controls.Grid { Resources = resources };
+            page.Children.Add(box);
+            page.Measure(new System.Windows.Size(300, 100));
+            page.Arrange(new System.Windows.Rect(0, 0, 300, 100));
             string problem = null;
             try { palette.Apply(false); }
             catch (InvalidOperationException ex) { problem = ex.Message; }

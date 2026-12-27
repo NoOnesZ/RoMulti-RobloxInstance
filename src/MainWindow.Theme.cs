@@ -295,38 +295,38 @@ namespace RoMulti
             };
         }
 
-        private Border BuildThemePicker()
+        // Shows what a click brings: the sun in the dark theme, the moon in the light one.
+        private Button BuildThemeButton()
         {
-            var stack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var darkBtn = CreateThemeOption("Dark", true);
-            darkBtn.Margin = new Thickness(0, 0, 2, 0);
-            var lightBtn = CreateThemeOption("Light", false);
-            lightBtn.Margin = new Thickness(0);
-            stack.Children.Add(darkBtn);
-            stack.Children.Add(lightBtn);
-
-            return new Border
+            Button button = _palette.CreateIconButton(null, "Theme");
+            Action show = () =>
             {
-                Background = BgCanvas,
-                BorderBrush = BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(2),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = stack
+                string name = _darkTheme ? "Switch to the light theme" : "Switch to the dark theme";
+                Icons.SetGlyph(button, _darkTheme ? Icons.Sun : Icons.Moon);
+                button.ToolTip = name;
+                System.Windows.Automation.AutomationProperties.SetName(button, name);
             };
+            button.Click += (s, e) => { ChangeTheme(!_darkTheme); show(); };
+            show();
+            return button;
         }
 
-        private RadioButton CreateThemeOption(string label, bool dark)
+        private Button CreateButton(string text, Geometry glyph, Brush bg, Brush fg, Brush border, bool primary = false)
         {
-            var option = CreateSegmentOption(label, "AppTheme", _darkTheme == dark);
-            option.MinWidth = 42;
-            option.MinHeight = 24;
-            option.FontSize = 11.5;
-            option.Padding = new Thickness(7, 2, 7, 2);
-            System.Windows.Automation.AutomationProperties.SetName(option, label + " theme");
-            option.Checked += (s, e) => ChangeTheme(dark);
-            return option;
+            Button button = CreateButton(text, bg, fg, border, primary);
+            Icons.SetGlyph(button, glyph);
+            return button;
+        }
+
+        // For actions beside the main one: no box of its own until the mouse is on it.
+        private Button CreateQuietButton(string text, Geometry glyph, Brush fg)
+        {
+            return CreateButton(text, glyph, Brushes.Transparent, fg, Brushes.Transparent);
+        }
+
+        private TextBlock CreateGroupLabel(string text)
+        {
+            return new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = TextSecondary, Margin = new Thickness(2, 0, 2, 8) };
         }
 
         private RadioButton CreateSegmentOption(string label, string group, bool isChecked)
@@ -344,7 +344,6 @@ namespace RoMulti
                 var selected = new Trigger { Property = RadioButton.IsCheckedProperty, Value = true };
                 selected.Setters.Add(new Setter(Control.BackgroundProperty, ThemePalette.Live(AccentBlueBg)));
                 selected.Setters.Add(new Setter(Control.ForegroundProperty, ThemePalette.Live(AccentBlue)));
-                selected.Setters.Add(new Setter(Control.BorderBrushProperty, ThemePalette.Live(AccentBlue)));
                 selected.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
                 style.Triggers.Add(selected);
                 _segmentOptionStyle = style;
@@ -373,7 +372,7 @@ namespace RoMulti
             if (text != null) button.Content = text;
             button.Background = bg;
             button.Foreground = fg;
-            button.BorderBrush = border;
+            button.BorderBrush = ThemePalette.Edge(bg, fg, border);
         }
 
         private static void SetPillStyle(Border pill, TextBlock label, string text, Brush bg, Brush fg, Brush border)
@@ -381,7 +380,7 @@ namespace RoMulti
             if (text != null) label.Text = text;
             label.Foreground = fg;
             pill.Background = bg;
-            pill.BorderBrush = border;
+            pill.BorderBrush = ThemePalette.Edge(bg, fg, border);
         }
 
         private Border BuildSegmentedPicker<T>(
