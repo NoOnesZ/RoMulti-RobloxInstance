@@ -11,8 +11,11 @@ build/
 bin/
 obj/
 .superpowers/
-# Private notes, kept in their own repository
+# Private notes, plans, specs & superpowers
 docs/obsidian/
+docs/superpowers/
+docs/plans/
+docs/specs/
 
 # Local AI agent instructions
 AGENTS.md
